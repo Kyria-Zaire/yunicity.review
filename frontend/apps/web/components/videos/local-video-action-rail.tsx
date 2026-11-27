@@ -94,6 +94,7 @@ export function LocalVideoActionRail({
       <button
         type="button"
         onClick={onCommentsClick}
+        data-videos-action="comments"
         aria-label={formatVideosMobileCommentsActionLabel(commentCount)}
         aria-pressed={commentsPressed}
         className={actionButtonClass}

@@ -37,6 +37,13 @@ type VideoCommentsSheetProps = {
    * `panel` : contenu seul pour panneau latéral desktop C2 (Lot 8) — sans Drawer.
    */
   presentation?: "sheet" | "panel";
+  /** Brouillon tenu par l'appelant (medium R-PAN : survit à une bascule feuille ↔ panneau). */
+  draft?: string;
+  onDraftChange?: (value: string) => void;
+  /** `false` le temps d'une bascule de présentation : la feuille ne rend pas le focus. */
+  restoreFocus?: boolean;
+  /** `composer` : la feuille s'ouvre sur sa saisie (bascule medium, saisie active). */
+  initialFocus?: "default" | "composer";
 };
 
 function formatCommentTime(iso: string): string {
@@ -156,17 +163,27 @@ export function VideoCommentsSheet({
   onCommentCountDelta,
   returnFocusRef: returnFocusRefProp,
   presentation = "sheet",
+  draft: draftProp,
+  onDraftChange,
+  restoreFocus = true,
+  initialFocus = "default",
 }: VideoCommentsSheetProps) {
   const api = useYunicityApi();
   const { user } = useAuth();
   const [keyboardExpanded, setKeyboardExpanded] = useState(false);
   const [comments, setComments] = useState<LocalVideoComment[]>([]);
-  const [draft, setDraft] = useState("");
+  const [internalDraft, setInternalDraft] = useState("");
+  const draft = draftProp ?? internalDraft;
+  const setDraft = (value: string) => {
+    if (draftProp === undefined) setInternalDraft(value);
+    onDraftChange?.(value);
+  };
   const [isLoading, setIsLoading] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const capturedTriggerRef = useRef<HTMLElement | null>(null);
   const sheetBodyRef = useRef<HTMLDivElement>(null);
+  const sheetComposerRef = useRef<HTMLTextAreaElement>(null);
   const blurCloseTimerRef = useRef<number | null>(null);
 
   useCommentsKeyboardViewport(presentation === "sheet" && open && keyboardExpanded);
@@ -196,7 +213,8 @@ export function VideoCommentsSheet({
 
   useEffect(() => {
     if (!open || !video) {
-      setDraft("");
+      // Brouillon contrôlé : l'appelant décide (une bascule n'est pas une fermeture).
+      setInternalDraft("");
       setComments((current) => (current.length === 0 ? current : []));
       setError(null);
       return;
@@ -380,6 +398,7 @@ export function VideoCommentsSheet({
             />
           ) : (
             <textarea
+              ref={sheetComposerRef}
               rows={1}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
@@ -423,9 +442,18 @@ export function VideoCommentsSheet({
   // Sans vidéo : Drawer FERMÉ plutôt que rien. Même type, même position que le Drawer
   // ouvert ci-dessous : React garde l'instance, et la transition fermé → ouvert donne le
   // focus au dialogue (VIDEO-REFONTE-L3L4, écran F). Monter un Drawer déjà ouvert ne le fait pas.
+  // La cible explicite de retour reste transmise : la primitive la lit au nettoyage de la
+  // fermeture, donc dans CE rendu quand l'appelant retire la vidéo en fermant.
   if (!video) {
     return (
-      <Drawer open={false} onOpenChange={() => {}} title="Commentaires" zIndex={Z_INDEX.VIDEO_COMMENTS}>
+      <Drawer
+        open={false}
+        onOpenChange={() => {}}
+        title="Commentaires"
+        zIndex={Z_INDEX.VIDEO_COMMENTS}
+        returnFocusRef={returnFocusRefProp}
+        restoreFocus={restoreFocus}
+      >
         {null}
       </Drawer>
     );
@@ -440,6 +468,8 @@ export function VideoCommentsSheet({
       title="Commentaires"
       zIndex={Z_INDEX.VIDEO_COMMENTS}
       returnFocusRef={returnFocusRef}
+      restoreFocus={restoreFocus}
+      initialFocusRef={initialFocus === "composer" ? sheetComposerRef : undefined}
       className={`rounded-t-3xl bg-white ${keyboardExpanded ? "max-h-[90dvh]" : "max-h-[60dvh]"}`}
     >
       {body}

@@ -31,6 +31,13 @@ type LocalVideoDescriptionSheetProps = {
   onClose: () => void;
   /** Bouton « plus » : cible explicite du retour du focus (WebKit). */
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /**
+   * `sheet` (défaut) : feuille Lot 4.
+   * `panel` : contenu seul, pour le panneau latéral medium (R-PAN) — sans Drawer.
+   */
+  presentation?: "sheet" | "panel";
+  /** `false` le temps d'une bascule de présentation : la feuille ne rend pas le focus. */
+  restoreFocus?: boolean;
 };
 
 function initials(name: string): string {
@@ -43,7 +50,14 @@ function initials(name: string): string {
  * Feuille Description (écran E, v2.3) : tout ce que la légende courte ne montre pas.
  * La vidéo est en pause derrière (règle des panneaux, `usePauseWhileOpen`).
  */
-export function LocalVideoDescriptionSheet({ video, onClose, returnFocusRef }: LocalVideoDescriptionSheetProps) {
+export function LocalVideoDescriptionSheet({
+  video,
+  onClose,
+  returnFocusRef,
+  presentation = "sheet",
+  restoreFocus = true,
+}: LocalVideoDescriptionSheetProps) {
+  if (presentation === "panel") return video ? <DescriptionContent video={video} /> : null;
   // Toujours monté : la primitive place le focus à la transition fermé → ouvert.
   return (
     <Drawer
@@ -55,6 +69,7 @@ export function LocalVideoDescriptionSheet({ video, onClose, returnFocusRef }: L
       closeLabel={VIDEOS_MOBILE_DESCRIPTION_CLOSE}
       zIndex={Z_INDEX.VIDEO_COMMENTS}
       returnFocusRef={returnFocusRef}
+      restoreFocus={restoreFocus}
       className="max-h-[65dvh] rounded-t-3xl bg-white"
     >
       {video ? <DescriptionContent video={video} /> : null}

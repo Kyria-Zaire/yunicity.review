@@ -7,10 +7,14 @@ import {
 } from "@yunicity/utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { LocalVideoDescriptionSheet } from "@/components/videos/local-video-description-sheet";
 import { LocalVideoFeedViewport } from "@/components/videos/local-video-feed-viewport";
 import { LocalVideoMoreMenu } from "@/components/videos/local-video-more-menu";
-import { VideoCommentsSheet } from "@/components/videos/video-comments-sheet";
+import {
+  VideosMediumCommentsSheet,
+  VideosMediumDescriptionSheet,
+  VideosMediumSidePanels,
+} from "@/components/videos/medium/videos-medium-comments-surfaces";
+import { useMediumCommentsPanels } from "@/hooks/use-medium-comments-panels";
 import { useActiveReportVideoId } from "@/lib/videos/active-report-video-context";
 
 type VideosMediumVerticalFeedProps = {
@@ -32,6 +36,9 @@ type VideosMediumVerticalFeedProps = {
  * VIDEO-REFONTE-L5-MEDIUM-01 — fil vertical medium (640–1023).
  * Rail citoyen + hero-header restent dans le shell ; ce composant remplace le catalogue.
  * Réutilise `LocalVideoFeedViewport` (snap / autoplay) sans hook immersif Safari mobile.
+ *
+ * VIDEO-MEDIUM-RPAN-01 — commentaires et description en panneau latéral (R-PAN, vidéo
+ * portrait) ou en feuille : `useMediumCommentsPanels`.
  */
 export function VideosMediumVerticalFeed({
   items,
@@ -53,31 +60,22 @@ export function VideosMediumVerticalFeed({
   const [activeVideoId, setActiveVideoId] = useState<string | null>(
     focusVideoId ?? feedItems[0]?.id ?? null,
   );
-  const [commentsVideoId, setCommentsVideoId] = useState<string | null>(null);
-  const [descriptionVideoId, setDescriptionVideoId] = useState<string | null>(null);
   const [moreVideoId, setMoreVideoId] = useState<string | null>(null);
   const panelTriggerRef = useRef<HTMLElement | null>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const activeReportVideoId = useActiveReportVideoId();
   const [isMuted, setIsMuted] = useState(LOCAL_VIDEO_DEFAULT_MUTED);
   const [pointerOverFeed, setPointerOverFeed] = useState(false);
+  const panels = useMediumCommentsPanels({ feedItems, activeVideoId, stageRef, panelTriggerRef });
+  const { panelLayout } = panels;
 
   useEffect(() => {
     setProgrammaticFocusId(focusVideoId);
     if (focusVideoId) setActiveVideoId(focusVideoId);
   }, [focusVideoId]);
 
-  const panelSuspendedId =
-    commentsVideoId ?? descriptionVideoId ?? moreVideoId ?? activeReportVideoId;
+  const panelSuspendedId = panels.openPanelVideoId ?? moreVideoId ?? activeReportVideoId;
   const suspendedVideoId = panelSuspendedId;
-
-  const commentsVideo = useMemo(
-    () => feedItems.find((item) => item.id === commentsVideoId) ?? null,
-    [commentsVideoId, feedItems],
-  );
-  const descriptionVideo = useMemo(
-    () => feedItems.find((item) => item.id === descriptionVideoId) ?? null,
-    [descriptionVideoId, feedItems],
-  );
 
   const activeIndex = useMemo(() => {
     if (!activeVideoId) return -1;
@@ -108,45 +106,55 @@ export function VideosMediumVerticalFeed({
       onMouseEnter={() => setPointerOverFeed(true)}
       onMouseLeave={() => setPointerOverFeed(false)}
     >
-      <div className="videos-medium-vertical-stage">
-        <LocalVideoFeedViewport
-          items={feedItems}
-          focusVideoId={programmaticFocusId}
-          pointerOverFeed={pointerOverFeed}
-          isMuted={isMuted}
-          processingErrors={processingErrors}
-          onDismissProcessing={onDismissProcessing}
-          onActiveVideoChange={setActiveVideoId}
-          onOpenComments={setCommentsVideoId}
-          onToggleLike={onToggleLike}
-          onShare={onShare}
-          onOpenMore={(videoId, trigger) => {
-            panelTriggerRef.current = trigger;
-            setMoreVideoId(videoId);
-          }}
-          onOpenDescription={(videoId, trigger) => {
-            panelTriggerRef.current = trigger;
-            setDescriptionVideoId(videoId);
-          }}
-          suspendedVideoId={suspendedVideoId}
-          onEndReached={onLoadMore}
-          presentation="medium"
-          mediumNav={{
-            onPrevious: () => goRelative(-1),
-            onNext: () => goRelative(1),
-            canPrevious: activeIndex > 0,
-            canNext: activeIndex >= 0 && activeIndex < feedItems.length - 1,
-          }}
-          onToggleMute={() => setIsMuted((value) => !value)}
-          sharedBadgeVideoId={sharedBadgeVideoId}
-        />
+      <div
+        ref={stageRef}
+        className="videos-medium-vertical-stage"
+        data-videos-medium-comments-presentation={panels.presentation ?? undefined}
+      >
+        {/* Boîte du fil : tout le stage (lot 5 inchangé) ou le seul groupe vidéo + actions (panneau). */}
+        <div
+          className="absolute inset-0"
+          data-videos-medium-feed-frame=""
+          style={
+            panelLayout
+              ? { left: panelLayout.feedLeft, width: panelLayout.feedWidth, right: "auto" }
+              : undefined
+          }
+        >
+          <LocalVideoFeedViewport
+            items={feedItems}
+            focusVideoId={programmaticFocusId}
+            pointerOverFeed={pointerOverFeed}
+            isMuted={isMuted}
+            processingErrors={processingErrors}
+            onDismissProcessing={onDismissProcessing}
+            onActiveVideoChange={setActiveVideoId}
+            onOpenComments={panels.openComments}
+            onToggleLike={onToggleLike}
+            onShare={onShare}
+            onOpenMore={(videoId, trigger) => {
+              panelTriggerRef.current = trigger;
+              setMoreVideoId(videoId);
+            }}
+            onOpenDescription={panels.openDescription}
+            suspendedVideoId={suspendedVideoId}
+            onEndReached={onLoadMore}
+            presentation="medium"
+            mediumNav={{
+              onPrevious: () => goRelative(-1),
+              onNext: () => goRelative(1),
+              canPrevious: activeIndex > 0,
+              canNext: activeIndex >= 0 && activeIndex < feedItems.length - 1,
+            }}
+            onToggleMute={() => setIsMuted((value) => !value)}
+            sharedBadgeVideoId={sharedBadgeVideoId}
+          />
+        </div>
+
+        <VideosMediumSidePanels panels={panels} onCommentCountDelta={onCommentCountDelta} />
       </div>
 
-      <LocalVideoDescriptionSheet
-        video={descriptionVideo}
-        returnFocusRef={panelTriggerRef}
-        onClose={() => setDescriptionVideoId(null)}
-      />
+      <VideosMediumDescriptionSheet panels={panels} returnFocusRef={panelTriggerRef} />
 
       <LocalVideoMoreMenu
         open={Boolean(moreVideoId)}
@@ -159,12 +167,7 @@ export function VideosMediumVerticalFeed({
         }}
       />
 
-      <VideoCommentsSheet
-        open={Boolean(commentsVideo)}
-        video={commentsVideo}
-        onClose={() => setCommentsVideoId(null)}
-        onCommentCountDelta={onCommentCountDelta}
-      />
+      <VideosMediumCommentsSheet panels={panels} onCommentCountDelta={onCommentCountDelta} />
     </div>
   );
 }
