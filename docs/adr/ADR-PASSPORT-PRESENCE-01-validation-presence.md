@@ -285,9 +285,11 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
   réévalués avec `clock_timestamp()`** (disparue : `INVALID`) → auto-validation →
   expirée (`EXPIRED`) → Passport et compte actifs → inscription `confirmed` → présence
   existante (`already_processed`, sans consommer) → session déjà consommée (`USED`) →
-  consommation + insertion présence + opération `posted` → commit. Une session expirée
-  encore présente renvoie `EXPIRED` ; si 01B l'a déjà purgée, `INVALID`. Le client traite
-  les deux par un nouveau scan.
+  fenêtre **revérifiée** sur l'horloge relue après le dernier verrou
+  (`OUTSIDE_WINDOW` si elle s'est fermée pendant l'attente) → consommation atomique
+  (`expires_at > clock_timestamp()`) + insertion présence + opération `posted` → commit.
+  Une session expirée encore présente renvoie `EXPIRED` ; si 01B l'a déjà purgée,
+  `INVALID`. Le client traite les deux par un nouveau scan.
 
 ## 8. Audit et rétention
 
