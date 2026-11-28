@@ -229,6 +229,7 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | Branche documentaire `docs/passport-presence-01b-closure` créée depuis `31aae36e` : consignation des preuves de 01B et correction du P3 documentaire du § 3 (nom de branche réel `feature/passport-presence-01b`). Lot 01C non démarré. |
 | 2026-11-28 | GO MERGE de la PR documentaire #208 : merge commit `21717d6240b361139c30160d38106a613a6c8d98`, redéploiement Preview conforme (aucune migration, routes présence 404, configuration inchangée). Nettoyage local autorisé effectué. |
 | 2026-11-28 | Cadrage 01C présenté (audit en lecture seule, écarts C1 à C5). Arbitrages CTO E1 à E12 et règle C5 (texte ci-dessous). GO 01C **en local** : branche `feature/passport-presence-01c-validation` depuis `21717d62`. Amendements ADR (§ 5, § 7, § 8, § 9) et PRD (§ 6). Ni push, ni PR, ni fusion, ni déploiement, ni activation sans nouveau GO. |
+| 2026-11-28 | Lot 01C implémenté en local jusqu'à `18e28118` et rapport présenté. Arbitrage CTO E6 définitif (option A complétée) et validation des trois choix de conception (texte ci-dessous) ; amendement du PRD (§ 6). Suite autorisée en local : correction E6 en commit atomique, tests ciblés, analyse statique, mutations, auto-revue de `21717d62..HEAD`, rapport de sécurité. Suite Linux et gitleaks reportées après la revue humaine du diff final. Ni push, ni PR, ni déploiement, ni activation. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -324,6 +325,57 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### Arbitrage CTO E6 définitif et choix de conception de 01C (2026-11-28) — mot pour mot
+
+« Je retiens **l’option A**, avec un complément indispensable pour respecter réellement
+« jamais le nom complet ».
+
+Arbitrage E6 définitif
+
+1. Normaliser `display_name` et `full_name` avec NFC, espaces fusionnés, `strip()` et
+   comparaison insensible à la casse.
+2. Si `display_name` est non vide et différent de `full_name` normalisé : l’utiliser.
+3. Sinon, si `full_name` contient au moins deux mots :
+   - `display_name` = premier mot ;
+   - `initial` = première lettre du dernier mot.
+4. Si `full_name` ne contient qu’un seul mot :
+   - `display_name = null` ;
+   - `initial = null`.
+5. Ne jamais renvoyer directement `full_name`.
+6. Conserver `passport_masked`; il permettra encore de distinguer le participant.
+
+Tests obligatoires : profil initialisé avec le nom complet, différences de
+casse/espaces/Unicode, pseudonyme légitime, nom composé et nom à un seul mot.
+
+Choix de conception
+
+- Participant ou Passport inactif : **validé**, 403 sans aperçu.
+- Corps borné lu avant l’affectation mais analysé après : **validé**, à condition que
+  l’authentification et les limites de débit soient déjà passées et qu’aucun contenu
+  brut ne soit journalisé.
+- Présence supprimée : **validé**, rejeu avec `presence_id: null`. Le PRD doit préciser
+  que l’identité de la réponse est garantie sauf pour les références effacées
+  ultérieurement au titre de la suppression des données.
+
+Suite autorisée en local
+
+1. Corriger E6 dans un commit atomique.
+2. Rejouer les tests ciblés, l’analyse statique et les mutations.
+3. Faire l’auto-revue complète de `21717d62..HEAD`.
+4. Préparer le rapport de sécurité et le diff final pour notre revue humaine.
+
+N’exécute pas encore la longue suite Linux : faisons d’abord la revue du diff final pour
+éviter de devoir la recommencer après une correction.
+
+Toujours aucun push, aucune PR, aucun déploiement et aucune activation du drapeau. Après
+notre revue humaine, nous lancerons la suite Linux et gitleaks sur le SHA définitif, puis
+je trancherai la publication. »
+
+Lecture appliquée (signalée au CTO) : les points 3 et 4 sont les deux branches du « sinon »
+du point 2 ; un pseudonyme retenu au point 2 est donc renvoyé même si `full_name` ne compte
+qu'un mot. `initial` suit l'E6 d'origine (dernier mot de `full_name`, au moins deux mots),
+y compris avec un pseudonyme.
 
 ### Décisions CTO du 2026-11-28 (revues et fusion de 01B) — mot pour mot
 

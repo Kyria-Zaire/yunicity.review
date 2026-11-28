@@ -193,6 +193,10 @@ Règles communes aux routes agent (arbitrages CTO E1 à E12 et règle C5 de 01C,
 - Format d'erreur Yunicity conservé (E4) : `{ "detail", "code", "errors", … }` ; les
   métadonnées `operation_id` et `replayed` sont ajoutées au même niveau pour un refus
   métier de confirmation enregistré.
+- Ordre des contrôles d'une route `POST` : authentification → débit par agent →
+  lecture bornée du corps → affectation → analyse du corps → débit des codes manuels →
+  traitement. Le corps n'est lu qu'après l'authentification et le débit, n'est analysé
+  qu'après l'affectation, et son contenu brut n'est jamais journalisé.
 - Débit (E11) : 600 / h par agent, partagés entre `resolve`, `confirmations` et la
   relecture d'opération ; 30 / 10 min par agent pour les identifiants manuels (`resolve`
   et `confirmations`). Valeurs configurables (`PRESENCE_AGENT_LIMIT_PER_HOUR`,
@@ -223,11 +227,22 @@ Réponse 200 (notation : `a | b` = une des valeurs) :
 }
 ```
 
-Données affichées (E6) : `display_name` = nom d'affichage du profil s'il est non vide,
-sinon **premier mot** normalisé de `full_name` (jamais le nom complet), sinon `null` ;
-`initial` = première lettre du **dernier mot** de `full_name`, uniquement s'il compte au
-moins deux mots, sinon `null` ; `passport_masked` = `•••• ` suivi des **quatre derniers**
-caractères du numéro de Passport, `null` si le numéro en compte moins de quatre.
+Données affichées (E6, arbitrage définitif du 2026-11-28). `display_name` et `full_name`
+sont comparés après normalisation : NFC, espaces fusionnés, espaces de bord retirés,
+casse ignorée.
+
+- `display_name` du profil non vide et **différent** de `full_name` : il est renvoyé
+  (normalisé). L'inscription initialise ce champ avec le nom complet : ce cas retombe
+  donc sur la règle suivante.
+- Sinon, `full_name` d'au moins deux mots : `display_name` = **premier mot**, `initial`
+  = première lettre du **dernier mot** (en majuscule).
+- Sinon (`full_name` d'un seul mot ou vide) : `display_name = null` et `initial = null`.
+- `initial` ne dépend que de `full_name` (E6 d'origine) : elle est aussi renvoyée avec
+  un pseudonyme, dès que `full_name` compte au moins deux mots.
+- `full_name` n'est **jamais** renvoyé tel quel.
+- `passport_masked` = `•••• ` suivi des **quatre derniers** caractères du numéro de
+  Passport, `null` si le numéro en compte moins de quatre ; il reste le moyen de
+  distinguer le participant.
 
 Lecture seule, sans verrou ni audit en base. Mêmes contrôles et même ordre que la
 confirmation. Refus **sans aperçu** (erreur) : campagne non ouverte (`409`), hors fenêtre
@@ -248,6 +263,9 @@ Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "m
   "replayed": false }`.
 - Rejeu (même clé, même charge) : statut et corps d'origine, `replayed: true`, y compris
   pour un refus. **Chaque nouveau scan utilise une nouvelle `client_operation_id`** (E3).
+  L'identité de la réponse rejouée est garantie, **sauf pour les références effacées
+  ultérieurement au titre de la suppression des données** : si la présence a disparu
+  avec le compte du participant, le rejeu renvoie `presence_id: null`.
 - Une session expirée encore présente renvoie `410 PRESENCE_CREDENTIAL_EXPIRED` ; déjà
   purgée par l'émission 01B, `422 PRESENCE_CREDENTIAL_INVALID`. Le client traite les deux
   par un nouveau scan (E2).
@@ -385,6 +403,7 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-27 | Amendements CTO D1 à D4 du lot 01B (§ 3, § 6, § 7) : plafond de 3 sessions vivantes et `429 PRESENCE_SESSION_LIMIT_REACHED` avec `Retry-After` ; `REDIS_URL` obligatoire si le drapeau est actif ; limite par IP de 600 / h, secondaire uniquement ; horloge `clock_timestamp()`. Codes documentés : `PASSPORT_NOT_FOUND`, `RATE_LIMIT_BACKEND_UNAVAILABLE` (existants) et `PRESENCE_SESSION_UNAVAILABLE`. Statut et phase **inchangés**. |
 | 2026-11-27 | Corrections de la revue 01B (option A du CTO). P3-1 : domaine `presence-ip:` pour la clé IP et exigences sur `RATE_LIMIT_KEY_PEPPER` (§ 7). P3-2 : codes `403 ACCOUNT_SUSPENDED` et `403 ACCOUNT_PENDING_DELETION` documentés (§ 6). Statut et phase **inchangés**. |
 | 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C (§ 6) : parseur local sans écho, format d'erreur Yunicity avec `operation_id` et `replayed`, nouvelle clé par scan, `EXPIRED` / `INVALID`, données affichées par `resolve`, liste `assigned`, débits agent, `is_test` sans blocage, contrat à reporter dans `YUNIMOBILE-0015C`. Statut et phase **inchangés**. |
+| 2026-11-28 | Arbitrage CTO E6 définitif (§ 6) : `display_name` du profil ignoré s'il est égal au nom complet normalisé ; `display_name` et `initial` à `null` pour un nom d'un seul mot ; jamais `full_name`. Choix de conception validés : `403` sans aperçu pour un participant inactif, ordre de lecture et d'analyse du corps, rejeu avec `presence_id: null` après suppression des données. Statut et phase **inchangés**. |
 
 # 13. BMAD
 
