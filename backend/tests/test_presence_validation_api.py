@@ -46,6 +46,7 @@ from app.models.presence import (
 from app.models.user import User
 from app.models.user_profile import UserProfile
 from app.repositories.presence_validation_repository import PresenceValidationRepository
+from fastapi import Request
 from httpx import AsyncClient, Response
 from sqlalchemy import delete, func, select, text, update
 
@@ -982,6 +983,42 @@ async def test_oversized_body_is_refused_before_reading(
         headers={**auth_header(agent.access_token), "content-type": "application/json"},
     )
     assert (response.status_code, response.json()) == (422, _INVALID_BODY)
+
+
+def _raw_request(body: bytes, content_length: bytes | None) -> Request:
+    headers = [(b"content-type", b"application/json")]
+    if content_length is not None:
+        headers.append((b"content-length", content_length))
+    chunks = [body[i : i + 100] for i in range(0, len(body), 100)] or [b""]
+
+    async def receive() -> dict[str, Any]:
+        if not chunks:
+            return {"type": "http.disconnect"}
+        chunk = chunks.pop(0)
+        return {"type": "http.request", "body": chunk, "more_body": bool(chunks)}
+
+    scope = {"type": "http", "method": "POST", "path": "/", "headers": headers}
+    return Request(scope, receive)
+
+
+@pytest.mark.parametrize(
+    "content_length",
+    [b"\xb2", b"\xb9\xb2", b"-1", b"+10", b"1e3", b" 10", b"", b"1025"],
+)
+async def test_malformed_or_oversized_content_length_is_refused_without_error(
+    content_length: bytes,
+) -> None:
+    body = b'{"credential": {"type": "qr", "value": "a"}}'
+    assert await presence_agent._read_bounded_body(_raw_request(body, content_length)) is None
+
+
+async def test_bounded_read_accepts_a_small_body_and_cuts_an_undeclared_large_one() -> None:
+    body = b'{"credential": {"type": "qr", "value": "a"}}'
+    declared = str(len(body)).encode()
+    assert await presence_agent._read_bounded_body(_raw_request(body, declared)) == body
+    assert await presence_agent._read_bounded_body(_raw_request(body, None)) == body
+    large = b" " * (PRESENCE_AGENT_BODY_MAX_BYTES + 1)
+    assert await presence_agent._read_bounded_body(_raw_request(large, None)) is None
 
 
 async def test_openapi_documents_bodies_without_automatic_validation(

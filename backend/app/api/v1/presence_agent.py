@@ -70,7 +70,11 @@ async def _read_bounded_body(request: Request) -> bytes | None:
     """
     declared = request.headers.get("content-length")
     if declared is not None:
-        if not declared.isdigit() or int(declared) > PRESENCE_AGENT_BODY_MAX_BYTES:
+        # ``isascii``: ``"²".isdigit()`` is true but ``int("²")`` raises (headers are
+        # latin-1). A malformed length is refused like an oversized one.
+        if not (declared.isascii() and declared.isdigit()):
+            return None
+        if int(declared) > PRESENCE_AGENT_BODY_MAX_BYTES:
             return None
     chunks: list[bytes] = []
     size = 0
