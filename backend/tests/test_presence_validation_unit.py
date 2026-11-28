@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import unicodedata
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -225,15 +226,41 @@ def test_fingerprint_refuses_a_short_pepper() -> None:
 # --- minimised preview (E6) -----------------------------------------------------------
 
 
+def _comparable_name(value: str) -> str:
+    return unicodedata.normalize("NFC", " ".join(value.split()).casefold())
+
+
 @pytest.mark.parametrize(
     ("profile", "full_name", "expected"),
     [
+        # Profile initialised with the full name at registration: ignored.
+        ("Dominique Martin", "Dominique Martin", "Dominique"),
+        # Case, whitespace and Unicode variants of the full name: still ignored.
+        ("dominique MARTIN", "Dominique Martin", "Dominique"),
+        ("  Dominique   Martin ", "Dominique Martin", "Dominique"),
+        ("Dominique Martin", "Dominique Martin", "Dominique"),
+        ("Dominique\tMartin\n", " Dominique  Martin ", "Dominique"),
+        ("Élodie Durand", "Élodie Durand", "Élodie"),
+        ("ÉLODIE DURAND", "élodie durand", "élodie"),
+        ("Anna STRASSE", "Anna Straße", "Anna"),
+        # Legitimate public name: returned, normalised.
         ("Dom", "Dominique Martin", "Dom"),
         ("  Dom   R.  ", "Dominique Martin", "Dom R."),
+        ("Dominique", "Dominique Martin", "Dominique"),
+        ("Dom", "Dominique", "Dom"),
+        # No public name: first word of a name of at least two words.
         ("   ", "Dominique Martin", "Dominique"),
         (None, "Dominique Martin", "Dominique"),
-        (None, "  Dominique  ", "Dominique"),
+        # Compound names.
         (None, "Jean-Pierre de La Fontaine", "Jean-Pierre"),
+        ("Jean-Pierre de La Fontaine", "Jean-Pierre  de la Fontaine", "Jean-Pierre"),
+        (None, "Marie Dupont-Durand", "Marie"),
+        # Single-word (or empty) full name: nothing at all.
+        (None, "Dominique", None),
+        (None, "  Dominique  ", None),
+        ("Dominique", "Dominique", None),
+        ("dominique ", "DOMINIQUE", None),
+        ("   ", "Dominique", None),
         (None, "", None),
         (None, "   ", None),
     ],
@@ -243,8 +270,8 @@ def test_display_name_never_exposes_the_full_name(
 ) -> None:
     value = participant_display_name(profile, full_name)
     assert value == expected
-    if profile is None or not profile.strip():
-        assert value is None or " " not in value
+    if value is not None:
+        assert _comparable_name(value) != _comparable_name(full_name)
 
 
 @pytest.mark.parametrize(
@@ -252,14 +279,24 @@ def test_display_name_never_exposes_the_full_name(
     [
         ("Dominique Martin", "M"),
         ("Jean-Pierre de La Fontaine", "F"),
+        ("Marie Dupont-Durand", "D"),
         ("dominique martin", "M"),
+        ("Dominique Martin", "M"),
         ("Élodie  éric", "É"),
+        ("Élodie éric", "É"),
         ("Dominique", None),
+        ("  Dominique  ", None),
         ("", None),
     ],
 )
 def test_initial_only_with_two_words(full_name: str, expected: str | None) -> None:
     assert participant_initial(full_name) == expected
+
+
+@pytest.mark.parametrize("profile", [None, "", "Dominique", "dominique"])
+def test_single_word_full_name_exposes_neither_name_nor_initial(profile: str | None) -> None:
+    assert participant_display_name(profile, "Dominique") is None
+    assert participant_initial("Dominique") is None
 
 
 @pytest.mark.parametrize(

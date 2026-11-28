@@ -809,11 +809,12 @@ async def test_resolve_returns_a_minimised_preview_and_writes_nothing(
                 select(Passport.passport_number).where(Passport.id == s.passport_id)
             )
         ).scalar_one()
-        # No public display name: the fallback (first word of full_name) applies.
+        # As registration leaves it (profile_repository: display_name = full_name), with
+        # case and whitespace variations: the profile name is ignored (E6 final ruling).
         await session.execute(
             update(UserProfile)
             .where(UserProfile.user_id == s.participant.user_id)
-            .values(display_name="   ")
+            .values(display_name="  dominique   MARTIN ")
         )
         await session.commit()
 
@@ -844,7 +845,31 @@ async def test_resolve_returns_a_minimised_preview_and_writes_nothing(
         )
         await session.commit()
     profiled = await _resolve(auth_client, s.agent, s.campaign_id, _manual(s.issued))
-    assert profiled.json()["participant"]["display_name"] == "Dom"
+    assert profiled.json()["participant"] == {
+        "display_name": "Dom",
+        "initial": "M",
+        "passport_masked": f"•••• {number[-4:]}",
+    }
+
+    # Single-word full name, profile left equal to it: neither name nor initial.
+    async with _factory()() as session:
+        await session.execute(
+            update(User).where(User.id == s.participant.user_id).values(full_name="Dominique")
+        )
+        await session.execute(
+            update(UserProfile)
+            .where(UserProfile.user_id == s.participant.user_id)
+            .values(display_name="Dominique")
+        )
+        await session.commit()
+    single = await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert single.status_code == 200, single.text
+    assert single.json()["participant"] == {
+        "display_name": None,
+        "initial": None,
+        "passport_masked": f"•••• {number[-4:]}",
+    }
+    assert "Dominique" not in single.text
 
 
 async def test_resolve_reports_registration_and_presence_states(
