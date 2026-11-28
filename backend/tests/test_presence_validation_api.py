@@ -1090,6 +1090,37 @@ async def test_session_expiring_during_the_passport_wait_is_expired(
     assert await _presences(s.campaign_id) == []
 
 
+async def test_window_closing_during_the_passport_wait_is_outside_the_window(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """The window is re-checked on the clock read after the last lock (E2, B8).
+
+    With the transaction start (``now()``) the window would still look open and the
+    presence would be posted after its closing time.
+    """
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as session:
+        await session.execute(
+            text(
+                "UPDATE presence_campaigns SET presence_closes_at = clock_timestamp() "
+                "+ make_interval(secs => 1.5) WHERE id = :c"
+            ),
+            {"c": s.campaign_id},
+        )
+        await session.commit()
+    async with _factory()() as blocker:
+        await blocker.execute(
+            select(Passport.id).where(Passport.id == s.passport_id).with_for_update()
+        )
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await asyncio.sleep(2.5)
+        await blocker.commit()
+    _assert_rejected(await task, "PRESENCE_OUTSIDE_WINDOW", 409)
+    assert await _presences(s.campaign_id) == []
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
 # ------------------------------------------------------------ lock order (E1)
 
 
