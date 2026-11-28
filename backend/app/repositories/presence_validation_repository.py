@@ -33,6 +33,7 @@ from datetime import datetime
 from sqlalchemy import insert, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.dml import ReturningUpdate
 
 from app.core.presence_constants import (
     PresenceAssignmentStatus,
@@ -68,6 +69,32 @@ def violated_constraint(exc: IntegrityError) -> str | None:
         if isinstance(name, str) and name:
             return name
     return None
+
+
+def consume_session_statement(
+    session_id: uuid.UUID, campaign_id: uuid.UUID
+) -> ReturningUpdate[tuple[datetime]]:
+    """The atomic consumption, on ONE clock value.
+
+    ``clock_timestamp()`` is volatile, so PostgreSQL materialises the CTE and evaluates it
+    once per statement; every reference (expiry, window bounds, ``consumed_at``) reads that
+    single value. A test checks the plan holds exactly one ``clock_timestamp()`` call.
+    """
+    clock = select(db_clock().label("at")).cte("presence_consume_clock")
+    return (
+        update(PresenceSession)
+        .where(
+            PresenceSession.id == session_id,
+            PresenceSession.consumed_at.is_(None),
+            PresenceSession.expires_at > clock.c.at,
+            PresenceCampaign.id == campaign_id,
+            PresenceCampaign.status == PresenceCampaignStatus.OPEN.value,
+            PresenceCampaign.presence_opens_at <= clock.c.at,
+            PresenceCampaign.presence_closes_at > clock.c.at,
+        )
+        .values(consumed_at=clock.c.at)
+        .returning(PresenceSession.consumed_at)
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,21 +324,7 @@ class PresenceValidationRepository:
         ``expires_at``, however long the caller waited before this statement. Returns
         that instant, or ``None`` if nothing was consumed.
         """
-        clock = select(db_clock().label("at")).cte("presence_consume_clock")
-        result = await self._session.execute(
-            update(PresenceSession)
-            .where(
-                PresenceSession.id == session_id,
-                PresenceSession.consumed_at.is_(None),
-                PresenceSession.expires_at > clock.c.at,
-                PresenceCampaign.id == campaign_id,
-                PresenceCampaign.status == PresenceCampaignStatus.OPEN.value,
-                PresenceCampaign.presence_opens_at <= clock.c.at,
-                PresenceCampaign.presence_closes_at > clock.c.at,
-            )
-            .values(consumed_at=clock.c.at)
-            .returning(PresenceSession.consumed_at)
-        )
+        result = await self._session.execute(consume_session_statement(session_id, campaign_id))
         consumed_at: datetime | None = result.scalar_one_or_none()
         return consumed_at
 

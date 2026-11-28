@@ -45,7 +45,10 @@ from app.models.presence import (
 )
 from app.models.user import User
 from app.models.user_profile import UserProfile
-from app.repositories.presence_validation_repository import PresenceValidationRepository
+from app.repositories.presence_validation_repository import (
+    PresenceValidationRepository,
+    consume_session_statement,
+)
 from fastapi import Request
 from httpx import AsyncClient, Response
 from sqlalchemy import delete, func, select, text, update
@@ -1411,6 +1414,59 @@ async def test_hard_deletion_of_the_participant_is_serialised_without_deadlock(
     assert await _presences(s.campaign_id) == []
     (operation,) = await _operations(s.campaign_id)
     assert (operation.result, operation.participant_user_id) == ("posted", None)
+
+
+async def test_hard_deletion_committed_first_is_seen_by_a_waiting_confirmation(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Order 1: the deletion holds ``users`` (and its cascade); the confirmation waits on
+    the participant lock, then finds the Passport and session gone: ``INVALID``."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as admin:
+        await admin.execute(text("DELETE FROM users WHERE id = :u"), {"u": s.participant.user_id})
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await admin.commit()
+    response = await asyncio.wait_for(task, timeout=15)
+    _assert_rejected(response, "PRESENCE_CREDENTIAL_INVALID", 422)
+    assert await _presences(s.campaign_id) == []
+    (operation,) = await _operations(s.campaign_id)
+    assert (operation.reason_code, operation.participant_user_id) == (
+        "PRESENCE_CREDENTIAL_INVALID",
+        None,
+    )
+
+
+async def test_consumption_reads_the_clock_once() -> None:
+    """Point 4 of the CTO review: ONE ``clock_timestamp()`` evaluation per consumption.
+
+    The plan must hold a single ``clock_timestamp()`` call (the materialised CTE); expiry,
+    window bounds and ``consumed_at`` all reference ``presence_consume_clock.at``.
+    """
+    statement = consume_session_statement(uuid.uuid4(), uuid.uuid4())
+    async with _factory()() as session:
+        sql = str(
+            statement.compile(dialect=session.bind.dialect, compile_kwargs={"literal_binds": True})
+        )
+        assert sql.count("clock_timestamp()") == 1
+        assert "SET consumed_at=presence_consume_clock.at" in sql
+        plan = "\n".join(
+            row[0]
+            for row in (await session.execute(text("EXPLAIN (VERBOSE, COSTS OFF) " + sql))).all()
+        )
+        await session.rollback()
+    # One evaluation: the CTE node is the only place the function appears.
+    assert plan.count("clock_timestamp()") == 1, plan
+    assert "CTE presence_consume_clock" in plan, plan
+    assert "CTE Scan on presence_consume_clock" in plan, plan
+    # Every comparison and the written value read that single value.
+    for reference in (
+        "(presence_sessions.expires_at > presence_consume_clock.at)",
+        "(presence_campaigns.presence_opens_at <= presence_consume_clock.at)",
+        "(presence_campaigns.presence_closes_at > presence_consume_clock.at)",
+        "Output: presence_consume_clock.at, presence_sessions.ctid",
+    ):
+        assert reference in plan, (reference, plan)
 
 
 # ------------------------------------------------------------ lock order (E1)
