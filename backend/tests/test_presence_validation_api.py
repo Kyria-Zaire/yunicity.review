@@ -1469,6 +1469,158 @@ async def test_consumption_reads_the_clock_once() -> None:
         assert reference in plan, (reference, plan)
 
 
+# ----------------------------------- agent account locked first (A1, option C)
+
+
+_AGENT_CHANGES = {
+    "agent_suspended": (
+        "UPDATE users SET is_active = false WHERE id = :u",
+        403,
+        "ACCOUNT_SUSPENDED",
+    ),
+    "agent_deletion_requested": (
+        "UPDATE users SET deletion_requested_at = clock_timestamp() WHERE id = :u",
+        403,
+        "ACCOUNT_PENDING_DELETION",
+    ),
+}
+
+
+async def _assert_nothing_written(s: Scenario) -> None:
+    assert await _presences(s.campaign_id) == []
+    assert await _all_operation_count() == 0
+    assert all(row.consumed_at is None for row in await _session_rows(s.passport_id))
+
+
+@pytest.mark.parametrize("change", sorted(_AGENT_CHANGES))
+async def test_agent_change_committed_first_refuses_the_waiting_confirmation(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, change: str
+) -> None:
+    """Order 1: the change holds the agent ``users`` row; the confirmation, authenticated
+    before it, waits on its first lock, then refuses like the authentication, writing
+    nothing."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    statement, status, code = _AGENT_CHANGES[change]
+    async with _factory()() as admin:
+        await admin.execute(text(statement), {"u": s.agent.user_id})
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await admin.commit()
+    response = await task
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    await _assert_nothing_written(s)
+    # Exactly the answer of the authentication for the same account state.
+    by_auth = await auth_client.get(f"{BASE}/assigned", headers=auth_header(s.agent.access_token))
+    assert (by_auth.status_code, by_auth.json()) == (response.status_code, response.json())
+
+
+@pytest.mark.parametrize("change", sorted(_AGENT_CHANGES))
+async def test_confirmation_holding_the_agent_completes_before_an_agent_change(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, change: str
+) -> None:
+    """Order 2: the change waits for the confirmation's ``FOR SHARE`` on the agent."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    statement, _status, _code = _AGENT_CHANGES[change]
+
+    async def _change() -> None:
+        async with _factory()() as admin:
+            await admin.execute(text(statement), {"u": s.agent.user_id})
+            await admin.commit()
+
+    async with _factory()() as blocker:
+        # The confirmation holds every lock, then blocks on the presence insert.
+        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        agent_change = asyncio.create_task(_change())
+        await _wait_for_lock_waiters(2)
+        assert not agent_change.done()
+        await blocker.commit()
+    response = await confirmation
+    await agent_change
+    assert response.status_code == 201, response.text
+    assert len(await _presences(s.campaign_id)) == 1
+
+
+async def test_agent_hard_deletion_committed_first_refuses_without_any_write(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Order 1: ``DELETE FROM users`` of the agent (cascade to its assignments) holds the
+    row; the confirmation waits on it, then finds no account: ``401``, nothing written."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as admin:
+        await admin.execute(text("DELETE FROM users WHERE id = :u"), {"u": s.agent.user_id})
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await admin.commit()
+    response = await asyncio.wait_for(task, timeout=15)
+    assert (response.status_code, response.json()["code"]) == (401, "UNAUTHORIZED")
+    await _assert_nothing_written(s)
+
+
+async def test_agent_hard_deletion_waits_for_a_confirmation_holding_the_agent(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Order 2, the A1 deadlock: the confirmation holds the agent row and waits on its
+    assignment; the deletion waits on the agent row. Agent locked first: no deadlock.
+
+    With the agent locked after the assignment, the confirmation would hold the
+    assignment that the deletion cascade needs, and wait for the agent row it holds.
+    """
+    s = await _scenario(auth_client, rbac_user_factory)
+
+    async def _delete_agent() -> None:
+        async with _factory()() as admin:
+            await admin.execute(text("DELETE FROM users WHERE id = :u"), {"u": s.agent.user_id})
+            await admin.commit()
+
+    async with _factory()() as staff:
+        await staff.execute(
+            select(PresenceAgentAssignment.id)
+            .where(
+                PresenceAgentAssignment.campaign_id == s.campaign_id,
+                PresenceAgentAssignment.agent_user_id == s.agent.user_id,
+            )
+            .with_for_update()
+        )
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        deletion = asyncio.create_task(_delete_agent())
+        await _wait_for_lock_waiters(2)
+        assert not deletion.done()
+        await staff.commit()
+    response = await asyncio.wait_for(confirmation, timeout=15)
+    await asyncio.wait_for(deletion, timeout=15)
+    assert response.status_code == 201, response.text
+    async with _factory()() as session:
+        assert await session.get(User, s.agent.user_id) is None
+    # The presence stays, detached from the deleted agent (SET NULL).
+    (presence,) = await _presences(s.campaign_id)
+    assert presence.agent_user_id is None
+
+
+async def test_agent_who_is_the_participant_gets_self_validation_without_waiting(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Agent = participant: both ``FOR SHARE`` target one ``users`` row in one
+    transaction, which never waits on itself; the self-validation refusal applies."""
+    campaign_id = await _campaign()
+    participant, passport_id = await _participant(auth_client, rbac_user_factory)
+    await _assign(campaign_id, participant.user_id)
+    await _register(campaign_id, participant.user_id)
+    issued = await _issue(auth_client, participant)
+    response = await asyncio.wait_for(
+        _confirm(auth_client, participant, campaign_id, _qr(issued)), timeout=10
+    )
+    _assert_rejected(response, "PRESENCE_SELF_VALIDATION_FORBIDDEN", 403)
+    assert await _presences(campaign_id) == []
+    assert all(row.consumed_at is None for row in await _session_rows(passport_id))
+
+
 # ------------------------------------------------------------ lock order (E1)
 
 

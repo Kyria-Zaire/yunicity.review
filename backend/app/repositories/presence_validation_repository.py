@@ -1,17 +1,20 @@
 """Data access for agent presence validation (PASSPORT-PRESENCE-01C, ADR § 7).
 
-Lock order, identical for every confirmation (CTO decision E1 of 01C, amended after the
-review of e824f6bb):
+Lock order, identical for every confirmation (CTO decision E1 of 01C, amended and
+validated after the reviews of e824f6bb and ab596b53). Principle: accounts are locked
+before their dependent business rows.
 
-    assignment (FOR SHARE) -> campaign (FOR SHARE) -> session lookup WITHOUT lock
-    -> participant user (FOR SHARE) -> Passport (FOR UPDATE) -> session re-read by id
-    (FOR UPDATE) -> registration (FOR SHARE)
+    agent user (FOR SHARE, availability re-checked) -> assignment (FOR SHARE)
+    -> campaign (FOR SHARE) -> session lookup WITHOUT lock -> participant user
+    (FOR SHARE) -> Passport (FOR UPDATE) -> session re-read by id (FOR UPDATE)
+    -> registration (FOR SHARE)
 
 No session row is ever locked before its Passport, as in the 01B issuance (Passport, then
-sessions): this excludes a deadlock with the purge of expired sessions. The participant
-row is locked before the Passport, in the parent -> child order of the ``users`` cascade:
-a hard deletion (``users`` -> passports -> sessions) cannot deadlock with a confirmation,
-and a suspension or a deletion request (``UPDATE users``) is serialised with it. No other
+sessions): this excludes a deadlock with the purge of expired sessions. Both ``users``
+rows are locked before the rows that depend on them, in the parent -> child order of the
+``users`` cascades: a hard deletion of the agent (``users`` -> assignments) or of the
+participant (``users`` -> passports -> sessions) cannot deadlock with a confirmation, and
+a suspension or a deletion request (``UPDATE users``) is serialised with it. No other
 flow locks ``users`` and then a presence or Passport row (audit of 2026-11-28).
 
 Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is
@@ -133,6 +136,12 @@ class ParticipantAccount:
 
 
 @dataclass(frozen=True, slots=True)
+class AgentAccount:
+    is_active: bool
+    deletion_requested: bool
+
+
+@dataclass(frozen=True, slots=True)
 class RegistrationState:
     id: uuid.UUID
     status: str
@@ -159,6 +168,27 @@ class PresenceValidationRepository:
         return value
 
     # ------------------------------------------------------------ authorization
+
+    async def lock_agent_account(self, agent_user_id: uuid.UUID) -> AgentAccount | None:
+        """``FOR SHARE`` of the agent ``users`` row: the FIRST lock of a confirmation.
+
+        Decision A1, option C: a suspension, a deletion request or a hard deletion of the
+        agent can neither commit during the confirmation nor deadlock with it; the caller
+        re-checks the availability read here, under the lock.
+        """
+        row = (
+            await self._session.execute(
+                select(User.is_active, User.deletion_requested_at)
+                .where(User.id == agent_user_id)
+                .with_for_update(read=True)
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return AgentAccount(
+            is_active=bool(row.is_active),
+            deletion_requested=row.deletion_requested_at is not None,
+        )
 
     async def has_active_assignment(
         self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID, *, lock: bool

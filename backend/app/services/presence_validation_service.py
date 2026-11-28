@@ -2,6 +2,8 @@
 
 Confirmation, in ONE transaction and in this order (CTO decisions E1 and E2 of 01C):
 
+0. agent account (``FOR SHARE``), availability re-checked -> refused like the
+   authentication, no row (decision A1, option C);
 1. active assignment (``FOR SHARE``) -> ``403`` before any credential lookup, no row;
 2. existing operation of this agent and key -> replay, or ``409 IDEMPOTENCY_KEY_REUSED``;
 3. campaign (``FOR SHARE``): status ``open`` and ``opens_at <= clock < closes_at``;
@@ -61,6 +63,7 @@ from app.models.presence import PresenceOperation
 from app.repositories.presence_validation_repository import (
     OPERATION_KEY_CONSTRAINT,
     PRESENCE_UNIQUE_CONSTRAINT,
+    AgentAccount,
     PresenceValidationRepository,
     violated_constraint,
 )
@@ -89,6 +92,30 @@ def presence_error(
 def credential_invalid() -> AppError:
     """Fixed ``422`` for any malformed body or credential: nothing of the input echoed."""
     return presence_error(PresenceErrorCode.CREDENTIAL_INVALID)
+
+
+def agent_account_refusal(account: AgentAccount | None) -> AppError | None:
+    """Refusal of an agent account found unavailable under its lock (A1, option C).
+
+    Same codes, messages and precedence as ``app.core.dependencies.get_current_user``:
+    the authentication is re-evaluated, not extended. A test compares both answers.
+    """
+    # TODO(debt): share these refusals with get_current_user instead of mirroring them;
+    # changing that dependency is outside PASSPORT-PRESENCE-01.
+    if account is None:
+        return AppError(status_code=401, code="UNAUTHORIZED", detail="Utilisateur introuvable.")
+    if account.deletion_requested:
+        return AppError(
+            status_code=403,
+            code="ACCOUNT_PENDING_DELETION",
+            detail=(
+                "La suppression de ce compte a été demandée. "
+                "Utilisez le lien d'annulation reçu par e-mail pour le réactiver."
+            ),
+        )
+    if not account.is_active:
+        return AppError(status_code=403, code="ACCOUNT_SUSPENDED", detail="Ce compte est suspendu.")
+    return None
 
 
 class _Rejection(Exception):
@@ -287,6 +314,16 @@ class PresenceValidationService:
         fingerprint: str,
     ) -> tuple[int, ConfirmationResponse]:
         repo = self._repo
+        # The agent account FIRST (A1, option C): its authentication may be stale by now.
+        refusal = agent_account_refusal(await repo.lock_agent_account(agent_user_id))
+        if refusal is not None:
+            logger.info(
+                "presence_confirmation_agent_unavailable agent_id=%s campaign_id=%s code=%s",
+                agent_user_id,
+                campaign_id,
+                refusal.code,
+            )
+            raise refusal
         if not await repo.has_active_assignment(campaign_id, agent_user_id, lock=True):
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
 
