@@ -181,9 +181,12 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
   - suspension concurrente du Passport testée dans les deux ordres de verrouillage ;
   - aucun secret, code manuel ni QR en clair dans les logs, Redis, erreurs ou colonnes.
 - [ ] 01C (arbitrages CTO E1 à E12 et règle C5, 2026-11-28) :
-  - ordre unique des verrous (affectation → campagne → recherche sans verrou → Passport
-    `FOR UPDATE` → session relue `FOR UPDATE` → inscription), aucune session verrouillée
-    avant le Passport ; états de la session réévalués avec `clock_timestamp()` ;
+  - ordre unique des verrous (affectation → campagne → recherche sans verrou → compte du
+    participant `FOR SHARE` [proposé après la revue P2] → Passport `FOR UPDATE` → session
+    relue `FOR UPDATE` → inscription), aucune session verrouillée avant le Passport ;
+  - une seule lecture de `clock_timestamp()` après le dernier verrou, sur laquelle
+    fenêtre, expiration et états sont évalués ; consommation atomique bornée par
+    l'expiration et la fenêtre (revue P1) ;
   - refus métier persistés en `rejected` ; aucune opération pour authentification,
     affectation, débit, Redis indisponible, clé réutilisée ou corps mal formé ;
   - empreinte HMAC `operation-fingerprint:v1:` ; aucun condensat rattachable sans poivre ;
@@ -230,6 +233,7 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | GO MERGE de la PR documentaire #208 : merge commit `21717d6240b361139c30160d38106a613a6c8d98`, redéploiement Preview conforme (aucune migration, routes présence 404, configuration inchangée). Nettoyage local autorisé effectué. |
 | 2026-11-28 | Cadrage 01C présenté (audit en lecture seule, écarts C1 à C5). Arbitrages CTO E1 à E12 et règle C5 (texte ci-dessous). GO 01C **en local** : branche `feature/passport-presence-01c-validation` depuis `21717d62`. Amendements ADR (§ 5, § 7, § 8, § 9) et PRD (§ 6). Ni push, ni PR, ni fusion, ni déploiement, ni activation sans nouveau GO. |
 | 2026-11-28 | Lot 01C implémenté en local jusqu'à `18e28118` et rapport présenté. Arbitrage CTO E6 définitif (option A complétée) et validation des trois choix de conception (texte ci-dessous) ; amendement du PRD (§ 6). Suite autorisée en local : correction E6 en commit atomique, tests ciblés, analyse statique, mutations, auto-revue de `21717d62..HEAD`, rapport de sécurité. Suite Linux et gitleaks reportées après la revue humaine du diff final. Ni push, ni PR, ni déploiement, ni activation. |
+| 2026-11-28 | Corrections E6 (`60654844`), `Content-Length` non ASCII (`ea185ed0`) et ADR (`e824f6bb`). Domaine présence sur `e824f6bb` : 307 passed. Revue CTO de `e824f6bb` : O1 et O2 confirmés, **NO-GO** pour publication (P1 horloge périmée après le dernier verrou, P2 course sur la désactivation du compte ; texte ci-dessous). Audit de l'ordre des verrous des flux de suspension et de suppression ; corrections P1 et P2 en local, amendement de l'ordre E1 proposé (ADR § 7). Ni suite Linux, ni gitleaks, ni push, ni PR. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -325,6 +329,85 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### Revue CTO de `e824f6bb` (2026-11-28) — mot pour mot
+
+« ### Arbitrages
+
+- **O1 confirmé** : conserver le rendu existant, aplati :
+  ```json
+  {
+    "detail": "...",
+    "code": "...",
+    "errors": [],
+    "operation_id": "...",
+    "replayed": false
+  }
+  ```
+  Ici, « métadonnées » désigne des champs additionnels, pas un objet `metadata`. Aucun
+  changement du gestionnaire global.
+
+- **O2 confirmé** : avec un pseudonyme distinct, `display_name` utilise ce pseudonyme et
+  `initial` reste dérivée du dernier mot de `full_name` lorsqu’il comporte au moins deux
+  mots. Le nom complet n’est jamais renvoyé.
+
+Les limites sur le pseudonyme et `no-store` sont acceptables comme P3 documentés. Le suivi
+`is_test` reste bloquant avant le pilote réel. »
+
+« Globalement, le lot est sérieux et bien construit : parser local borné, idempotence,
+HMAC, ordre des verrous, minimisation des données et tests de mutation sont de bon niveau.
+Les empreintes des fichiers correspondent aussi au manifeste.
+
+Mais mon verdict est **NO-GO pour publication sur le SHA `e824f6bb`**. J’ai trouvé un
+défaut transactionnel réel.
+
+### P1 — Horloge périmée après le dernier verrou
+
+Le code lit `clock_timestamp()` après le verrou du Passport, puis attend encore le verrou
+de l’inscription. Après cette attente, il réutilise l’ancienne heure […].
+
+Conséquences possibles pendant l’attente du verrou d’inscription :
+
+- une présence peut être enregistrée après la fermeture de la campagne ;
+- une présence déjà existante peut renvoyer `already_processed` avant même la
+  revérification de la fenêtre ;
+- l’expiration peut également être évaluée dans le mauvais ordre.
+
+Le test actuel ne bloque que le Passport, pas l’inscription. La phrase du rapport
+affirmant une relecture « après les verrous » est donc incorrecte.
+
+Correction attendue :
+
+1. Relire `clock_timestamp()` après le verrou de l’inscription.
+2. Revérifier fenêtre et expiration avant `recorded_presence`.
+3. Idéalement, protéger atomiquement la consommation avec la fenêtre de campagne, comme
+   l’expiration l’est déjà.
+4. Ajouter un test où le verrou d’inscription est conservé jusqu’après
+   `presence_closes_at`, plus le cas d’expiration.
+5. Ajouter un mutant supprimant cette nouvelle relecture.
+
+### P2 — Course sur la désactivation du compte
+
+`participant_account()` lit `User.is_active` et `deletion_requested_at` sans verrou […].
+
+Une désactivation ou demande de suppression peut donc être validée juste après cette
+lecture, puis la présence être enregistrée malgré tout. Il faut auditer l’ordre des
+verrous des flux de suspension/suppression, sérialiser cette vérification et ajouter les
+tests concurrents dans les deux ordres. Je déconseille d’ajouter simplement un verrou sans
+cet audit, car cela pourrait créer un interblocage avec les flux existants.
+
+### Décision
+
+- Ne pas lancer encore la suite Linux ni Gitleaks.
+- Ne pas pousser et ne pas ouvrir de PR.
+- Corriger ces deux points, rejouer les tests présence et les mutations, puis refaire la
+  revue humaine sur le nouveau SHA.
+
+Le reste du lot me paraît sain. Ce n’est pas une « usine à gaz » : la revue vient
+justement d’attraper deux courses que les 307 tests actuels ne couvrent pas. »
+
+Les « […] » remplacent des liens vers des lignes du diff, qui pointaient vers un
+environnement de revue externe.
 
 ### Arbitrage CTO E6 définitif et choix de conception de 01C (2026-11-28) — mot pour mot
 

@@ -270,26 +270,43 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
   `presence_records` et `UNIQUE (agent_user_id, client_operation_id)` sur
   `presence_operations`. Une `IntegrityError` déclenche une relecture dans une nouvelle
   transaction (`already_processed` ou rejeu), jamais une seconde écriture.
-- **Ordre des verrous (amendement CTO E1 de 01C, 2026-11-28)**, identique pour toute
-  confirmation : affectation (`FOR SHARE`) → campagne (`FOR SHARE`) → recherche de la
-  session par HMAC **sans verrou** (pour connaître le Passport) → **Passport `FOR UPDATE`**
-  → nouvelle lecture de la session par son identifiant (`FOR UPDATE`) → inscription (`FOR
-  SHARE`). **Aucune session n'est verrouillée avant le Passport** : c'est l'ordre de
-  l'émission 01B (Passport puis sessions), ce qui exclut l'interblocage avec la purge des
-  sessions expirées. Le verrou du Passport sérialise les confirmations d'un même
-  participant ; les contraintes uniques restent un filet de sécurité.
-- **Ordre des contrôles (amendement CTO E2 de 01C)**, dans une transaction : drapeau →
-  authentification et débit → affectation (`403` avant toute lecture de l'identifiant) →
-  opération existante (rejeu ou `409`) → statut de la campagne et fenêtre → session
-  introuvable (`INVALID`) → Passport verrouillé → session relue et **tous ses états
-  réévalués avec `clock_timestamp()`** (disparue : `INVALID`) → auto-validation →
-  expirée (`EXPIRED`) → Passport et compte actifs → inscription `confirmed` → présence
-  existante (`already_processed`, sans consommer) → session déjà consommée (`USED`) →
-  fenêtre **revérifiée** sur l'horloge relue après le dernier verrou
-  (`OUTSIDE_WINDOW` si elle s'est fermée pendant l'attente) → consommation atomique
-  (`expires_at > clock_timestamp()`) + insertion présence + opération `posted` → commit.
-  Une session expirée encore présente renvoie `EXPIRED` ; si 01B l'a déjà purgée,
-  `INVALID`. Le client traite les deux par un nouveau scan.
+- **Ordre des verrous (amendement CTO E1 de 01C, 2026-11-28 ; complément proposé après la
+  revue de `e824f6bb`, à valider par le CTO)**, identique pour toute confirmation :
+  affectation (`FOR SHARE`) → campagne (`FOR SHARE`) → recherche de la session par HMAC
+  **sans verrou** (pour connaître le Passport et le participant) → **compte du participant
+  (`users`, `FOR SHARE`)** → **Passport `FOR UPDATE`** → nouvelle lecture de la session par
+  son identifiant (`FOR UPDATE`) → inscription (`FOR SHARE`).
+  - **Aucune session n'est verrouillée avant le Passport** : c'est l'ordre de l'émission
+    01B (Passport puis sessions), ce qui exclut l'interblocage avec la purge des sessions
+    expirées. Le verrou du Passport sérialise les confirmations d'un même participant ;
+    les contraintes uniques restent un filet de sécurité.
+  - **Le compte du participant est verrouillé avant le Passport** (revue P2) : une
+    suspension ou une demande de suppression (`UPDATE users`) ne peut plus être validée
+    entre le contrôle du compte et l'enregistrement de la présence. L'ordre suit celui de
+    la cascade de suppression définitive (`users` → passports → sessions), ce qui exclut
+    l'interblocage avec elle.
+  - Audit du 2026-11-28 : aucun flux de l'application ne verrouille `users` puis une ligne
+    de présence ou de Passport. Les flux suivants ne verrouillent que `users` et des tables
+    hors présence : suspension staff, demande ou annulation de suppression, drapeau de
+    test. Le statut admin du Passport et l'émission 01B ne prennent qu'un `KEY SHARE` sur
+    `users`, par leurs clés étrangères, compatible avec `FOR SHARE`. L'authentification ne
+    fait que lire.
+- **Ordre des contrôles (amendement CTO E2 de 01C ; complément après la revue P1)**, dans
+  une transaction : drapeau → authentification et débit → affectation (`403` avant toute
+  lecture de l'identifiant) → opération existante (rejeu ou `409`) → statut de la campagne
+  et fenêtre → session introuvable (`INVALID`) → **tous les verrous restants** (compte,
+  Passport, session, inscription) → **une seule lecture de `clock_timestamp()` après le
+  dernier verrou** → sur cette horloge : fenêtre (`OUTSIDE_WINDOW`) → session disparue
+  (`INVALID`) → auto-validation → expirée (`EXPIRED`) → Passport et compte actifs →
+  inscription `confirmed` → présence existante (`already_processed`, sans consommer) →
+  session déjà consommée (`USED`) → consommation atomique → insertion de la présence et
+  de l'opération `posted` → commit.
+  - La consommation atomique compare **une seule valeur** de `clock_timestamp()` à
+    l'expiration de la session **et** à la fenêtre de la campagne. Cette valeur devient
+    `consumed_at` et `validated_at` de la présence : une présence n'est jamais
+    horodatée hors de `opens_at <= t < closes_at`.
+  - Une session expirée encore présente renvoie `EXPIRED` ; si 01B l'a déjà purgée,
+    `INVALID`. Le client traite les deux par un nouveau scan.
 
 ## 8. Audit et rétention
 
@@ -334,6 +351,8 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **D/T** fenêtre de compatibilité pendant la migration (amendement D1) | `alembic upgrade` exécuté pendant que l'ancienne version sert | ancienne et nouvelle versions compatibles : `users.is_test` garde `DEFAULT false` (l'ancienne version l'ignore) ; `is_system_account` et `force_password_reset` toujours fournis par l'ORM (`default=False`, déjà le cas à `ea1edf11`, aucun INSERT SQL brut sur `users`) ; **aucune réécriture de lignes** ; `0068` convergente et idempotente ; exécution Preview **surveillée** (§ 11) | migration 0066→0067→0068 + downgrade, scénario historique, compilation des INSERT ORM, parité modèle / schéma migré |
 | **I** écho d'un identifiant dans une erreur 422 (C5 de 01C) | valeur rejetée recopiée par la validation automatique (FastAPI 0.136.1 renvoie l'entrée rejetée, vérifié le 2026-11-28) | routes agent **sans corps Pydantic** : **parseur local sécurisé** (lecture bornée du corps, décodage JSON et validation contrôlés dans le domaine présence), réponse contrôlée `422 PRESENCE_CREDENTIAL_INVALID` sans aucun fragment de la requête ; aucune modification globale de FastAPI ; l'OpenAPI décrit le schéma séparément | chaîne trop longue, objet, liste, nombre, enveloppe incorrecte, JSON malformé contenant un marqueur secret : 422 sans écho, rien dans les journaux, aucune écriture |
 | **D** interblocage confirmation / purge 01B (C1 de 01C) | session verrouillée avant le Passport pendant qu'une émission tient le Passport et purge cette session | ordre unique des verrous (§ 7, E1) : aucune session verrouillée avant le Passport | purge pendant une confirmation en attente → `INVALID`, sans interblocage |
+| **T** horloge périmée après une attente de verrou (revue P1 de `e824f6bb`) | décision de fenêtre ou d'expiration prise sur une heure lue avant l'attente du verrou d'inscription : présence après la fermeture, `already_processed` hors fenêtre | horloge lue **après le dernier verrou** ; consommation atomique bornée par l'expiration **et** la fenêtre sur une seule valeur d'horloge | verrou d'inscription tenu au-delà de `presence_closes_at` ou de l'expiration, avec et sans présence existante ; consommation directe hors fenêtre refusée |
+| **E** compte suspendu ou en suppression pendant une confirmation (revue P2 de `e824f6bb`) | `UPDATE users` validé entre le contrôle du compte et l'insertion de la présence | `users` `FOR SHARE` avant le Passport (§ 7) | suspension et demande de suppression dans les deux ordres ; suppression définitive concurrente sans interblocage |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -397,3 +416,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-27 | Amendements CTO D1 à D4 du lot 01B. D1 : au plus 3 sessions vivantes par Passport, contrôle sous verrou, `429 PRESENCE_SESSION_LIMIT_REACHED` avec `Retry-After` (§ 4, § 9). D2 : `REDIS_URL` obligatoire si le drapeau est actif, `503` si Redis est indisponible (§ 9, § 10). D3 : limite par IP de 600 / h, secondaire uniquement, et ticket `PROXY-TRUSTED-CLIENT-IP-01` (§ 9). D4 : horloge `clock_timestamp()` (§ 6). Correction de la probabilité de collision du code, `N / 2⁴⁰` (§ 6). Statut **inchangé** : `APPROVED`. |
 | 2026-11-27 | Correction P3-1 de la revue 01B (option A du CTO) : domaine `presence-ip:` pour la clé de comptage par IP et exigences sur `RATE_LIMIT_KEY_PEPPER` quand le drapeau est actif (§ 10). Statut **inchangé** : `APPROVED`. |
 | 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C : ordre unique des verrous et des contrôles, réévaluation de la session sous `clock_timestamp()` après le verrou du Passport (§ 7) ; empreinte HMAC versionnée `operation-fingerprint:v1:` (§ 7, § 8) ; refus persistés ou non (§ 8) ; parseur local sans écho et interblocage exclu (§ 9). Statut **inchangé** : `APPROVED`. |
+| 2026-11-28 | Revue CTO de `e824f6bb` (NO-GO, P1 et P2). Corrections proposées, à valider : horloge lue après le dernier verrou et consommation atomique bornée par la fenêtre (§ 7, P1) ; compte du participant `FOR SHARE` avant le Passport, après audit de l'ordre des verrous des flux de suspension et de suppression (§ 7, P2) ; deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |

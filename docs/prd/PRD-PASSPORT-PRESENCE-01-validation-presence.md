@@ -259,6 +259,8 @@ Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "m
 
 - 201 : `{ "operation_id", "result": "posted", "presence_id", "validated_at", "replayed": false }`
 - 200 : `{ "operation_id", "result": "already_processed", "presence_id", "validated_at", "replayed": false }`
+- `validated_at` est l'instant de consommation de l'identifiant, toujours compris dans la
+  fenêtre de présence (`presence_opens_at <= validated_at < presence_closes_at`).
 - 4xx (refus métier enregistré, E3 et E4) : `{ "detail", "code", "errors", "operation_id",
   "replayed": false }`.
 - Rejeu (même clé, même charge) : statut et corps d'origine, `replayed: true`, y compris
@@ -404,6 +406,7 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-27 | Corrections de la revue 01B (option A du CTO). P3-1 : domaine `presence-ip:` pour la clé IP et exigences sur `RATE_LIMIT_KEY_PEPPER` (§ 7). P3-2 : codes `403 ACCOUNT_SUSPENDED` et `403 ACCOUNT_PENDING_DELETION` documentés (§ 6). Statut et phase **inchangés**. |
 | 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C (§ 6) : parseur local sans écho, format d'erreur Yunicity avec `operation_id` et `replayed`, nouvelle clé par scan, `EXPIRED` / `INVALID`, données affichées par `resolve`, liste `assigned`, débits agent, `is_test` sans blocage, contrat à reporter dans `YUNIMOBILE-0015C`. Statut et phase **inchangés**. |
 | 2026-11-28 | Arbitrage CTO E6 définitif (§ 6) : `display_name` du profil ignoré s'il est égal au nom complet normalisé ; `display_name` et `initial` à `null` pour un nom d'un seul mot ; jamais `full_name`. Choix de conception validés : `403` sans aperçu pour un participant inactif, ordre de lecture et d'analyse du corps, rejeu avec `presence_id: null` après suppression des données. Statut et phase **inchangés**. |
+| 2026-11-28 | Revue CTO de `e824f6bb` : O1 (erreurs aplaties) et O2 (initiale avec pseudonyme) confirmés, déjà décrits au § 6. Correction P1 : `validated_at` = instant de consommation, toujours dans la fenêtre (§ 6). Statut et phase **inchangés**. |
 
 # 13. BMAD
 
