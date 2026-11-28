@@ -1,0 +1,386 @@
+"""Data access for agent presence validation (PASSPORT-PRESENCE-01C, ADR § 7).
+
+Lock order, identical for every confirmation (CTO decision E1 of 01C):
+
+    assignment (FOR SHARE) -> campaign (FOR SHARE) -> session lookup WITHOUT lock
+    -> Passport (FOR UPDATE) -> session re-read by id (FOR UPDATE) -> registration
+    (FOR SHARE)
+
+No session row is ever locked before its Passport, as in the 01B issuance (Passport, then
+sessions): this excludes a deadlock with the purge of expired sessions.
+
+Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is
+read by a separate statement *after* a lock is granted (``clock_now``): an expression in
+the select list of a locking query may be evaluated before the lock wait. Writes set
+``consumed_at``, ``validated_at`` and ``created_at`` from the same clock explicitly; the
+``now()`` server defaults of the models are never relied upon.
+
+Only peppered digests are read or written; this module never sees a clear credential.
+"""
+
+from __future__ import annotations
+
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+
+from sqlalchemy import insert, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.presence_constants import (
+    PresenceAssignmentStatus,
+    PresenceCampaignStatus,
+    PresenceSource,
+)
+from app.core.presence_credentials import CredentialDigest
+from app.core.sql_error_redaction import iter_linked
+from app.models.passport import Passport
+from app.models.presence import (
+    PresenceAgentAssignment,
+    PresenceCampaign,
+    PresenceOperation,
+    PresenceRecord,
+    PresenceRegistration,
+    PresenceSession,
+)
+from app.models.user import User
+from app.models.user_profile import UserProfile
+from app.repositories.presence_session_repository import db_clock
+
+OPERATION_KEY_CONSTRAINT = "uq_presence_operations_agent_client_operation"
+PRESENCE_UNIQUE_CONSTRAINT = "uq_presence_records_campaign_participant"
+
+
+def violated_constraint(exc: IntegrityError) -> str | None:
+    """Name of the violated constraint, read from the driver error chain.
+
+    Never formats the exception: its parameters contain digests.
+    """
+    for link in iter_linked(exc):
+        name = getattr(link, "constraint_name", None)
+        if isinstance(name, str) and name:
+            return name
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignWindow:
+    status: str
+    presence_opens_at: datetime
+    presence_closes_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class SessionRef:
+    id: uuid.UUID
+    passport_id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True)
+class SessionState:
+    id: uuid.UUID
+    user_id: uuid.UUID
+    expires_at: datetime
+    consumed: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PassportState:
+    status: str
+    passport_number: str
+
+
+@dataclass(frozen=True, slots=True)
+class ParticipantAccount:
+    is_available: bool
+    full_name: str
+    profile_display_name: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class RegistrationState:
+    id: uuid.UUID
+    status: str
+
+
+@dataclass(frozen=True, slots=True)
+class RecordedPresence:
+    id: uuid.UUID
+    validated_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class InsertedOperation:
+    id: uuid.UUID
+    created_at: datetime
+
+
+class PresenceValidationRepository:
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def clock_now(self) -> datetime:
+        value: datetime = (await self._session.execute(select(db_clock()))).scalar_one()
+        return value
+
+    # ------------------------------------------------------------ authorization
+
+    async def has_active_assignment(
+        self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID, *, lock: bool
+    ) -> bool:
+        """Active assignment of this agent to this campaign.
+
+        An unknown campaign and a missing or revoked assignment are the same answer (E7):
+        the campaign row is not read here.
+        """
+        stmt = select(PresenceAgentAssignment.id).where(
+            PresenceAgentAssignment.campaign_id == campaign_id,
+            PresenceAgentAssignment.agent_user_id == agent_user_id,
+            PresenceAgentAssignment.status == PresenceAssignmentStatus.ACTIVE.value,
+        )
+        if lock:
+            stmt = stmt.with_for_update(read=True)
+        return (await self._session.execute(stmt)).scalar_one_or_none() is not None
+
+    async def assigned_campaigns(self, agent_user_id: uuid.UUID) -> list[PresenceCampaign]:
+        """Campaigns of the agent's active assignments, archived ones excluded (E9)."""
+        result = await self._session.execute(
+            select(PresenceCampaign)
+            .join(
+                PresenceAgentAssignment,
+                PresenceAgentAssignment.campaign_id == PresenceCampaign.id,
+            )
+            .where(
+                PresenceAgentAssignment.agent_user_id == agent_user_id,
+                PresenceAgentAssignment.status == PresenceAssignmentStatus.ACTIVE.value,
+                PresenceCampaign.status != PresenceCampaignStatus.ARCHIVED.value,
+            )
+            .order_by(PresenceCampaign.presence_opens_at, PresenceCampaign.id)
+        )
+        return list(result.scalars().all())
+
+    # --------------------------------------------------------------- operations
+
+    async def get_operation(
+        self,
+        agent_user_id: uuid.UUID,
+        client_operation_id: uuid.UUID,
+        *,
+        campaign_id: uuid.UUID | None = None,
+    ) -> PresenceOperation | None:
+        stmt = select(PresenceOperation).where(
+            PresenceOperation.agent_user_id == agent_user_id,
+            PresenceOperation.client_operation_id == client_operation_id,
+        )
+        if campaign_id is not None:
+            stmt = stmt.where(PresenceOperation.campaign_id == campaign_id)
+        return (await self._session.execute(stmt)).scalar_one_or_none()
+
+    async def insert_operation(
+        self,
+        *,
+        campaign_id: uuid.UUID,
+        agent_user_id: uuid.UUID,
+        client_operation_id: uuid.UUID,
+        request_fingerprint: str,
+        participant_user_id: uuid.UUID | None,
+        presence_id: uuid.UUID | None,
+        source: PresenceSource,
+        result: str,
+        reason_code: str | None,
+    ) -> InsertedOperation:
+        row = (
+            await self._session.execute(
+                insert(PresenceOperation)
+                .values(
+                    id=uuid.uuid4(),
+                    campaign_id=campaign_id,
+                    agent_user_id=agent_user_id,
+                    client_operation_id=client_operation_id,
+                    request_fingerprint=request_fingerprint,
+                    participant_user_id=participant_user_id,
+                    presence_id=presence_id,
+                    source=source.value,
+                    result=result,
+                    reason_code=reason_code,
+                    created_at=db_clock(),
+                )
+                .returning(PresenceOperation.id, PresenceOperation.created_at)
+            )
+        ).one()
+        return InsertedOperation(id=row.id, created_at=row.created_at)
+
+    # ----------------------------------------------------------------- campaign
+
+    async def campaign_window(self, campaign_id: uuid.UUID, *, lock: bool) -> CampaignWindow | None:
+        stmt = select(
+            PresenceCampaign.status,
+            PresenceCampaign.presence_opens_at,
+            PresenceCampaign.presence_closes_at,
+        ).where(PresenceCampaign.id == campaign_id)
+        if lock:
+            stmt = stmt.with_for_update(read=True)
+        row = (await self._session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return CampaignWindow(
+            status=row.status,
+            presence_opens_at=row.presence_opens_at,
+            presence_closes_at=row.presence_closes_at,
+        )
+
+    # ------------------------------------------------------- session and Passport
+
+    async def find_session(self, credential: CredentialDigest) -> SessionRef | None:
+        """Unlocked lookup by digest, only to learn which Passport to lock first (E1)."""
+        column = (
+            PresenceSession.qr_token_hmac
+            if credential.source is PresenceSource.SCAN
+            else PresenceSession.manual_code_hmac
+        )
+        row = (
+            await self._session.execute(
+                select(PresenceSession.id, PresenceSession.passport_id).where(
+                    column == credential.digest
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return SessionRef(id=row.id, passport_id=row.passport_id)
+
+    async def passport_state(self, passport_id: uuid.UUID, *, lock: bool) -> PassportState | None:
+        stmt = select(Passport.status, Passport.passport_number).where(Passport.id == passport_id)
+        if lock:
+            stmt = stmt.with_for_update()
+        row = (await self._session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return PassportState(status=str(row.status), passport_number=row.passport_number)
+
+    async def session_state(self, session_id: uuid.UUID, *, lock: bool) -> SessionState | None:
+        """Re-read by id; with ``lock``, only once the Passport is locked (E1, E2)."""
+        stmt = select(
+            PresenceSession.id,
+            PresenceSession.user_id,
+            PresenceSession.expires_at,
+            PresenceSession.consumed_at,
+        ).where(PresenceSession.id == session_id)
+        if lock:
+            stmt = stmt.with_for_update()
+        row = (await self._session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return SessionState(
+            id=row.id,
+            user_id=row.user_id,
+            expires_at=row.expires_at,
+            consumed=row.consumed_at is not None,
+        )
+
+    async def consume_session(self, session_id: uuid.UUID) -> bool:
+        """Atomic single use, in the transaction that inserts the presence (ADR § 6)."""
+        result = await self._session.execute(
+            update(PresenceSession)
+            .where(
+                PresenceSession.id == session_id,
+                PresenceSession.consumed_at.is_(None),
+                PresenceSession.expires_at > db_clock(),
+            )
+            .values(consumed_at=db_clock())
+            .returning(PresenceSession.id)
+        )
+        return result.scalar_one_or_none() is not None
+
+    # -------------------------------------------------------------- participant
+
+    async def participant_account(self, user_id: uuid.UUID) -> ParticipantAccount | None:
+        row = (
+            await self._session.execute(
+                select(
+                    User.is_active,
+                    User.deletion_requested_at,
+                    User.full_name,
+                    UserProfile.display_name,
+                )
+                .outerjoin(UserProfile, UserProfile.user_id == User.id)
+                .where(User.id == user_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return ParticipantAccount(
+            is_available=bool(row.is_active) and row.deletion_requested_at is None,
+            full_name=row.full_name,
+            profile_display_name=row.display_name,
+        )
+
+    async def registration_state(
+        self, campaign_id: uuid.UUID, user_id: uuid.UUID, *, lock: bool
+    ) -> RegistrationState | None:
+        stmt = select(PresenceRegistration.id, PresenceRegistration.status).where(
+            PresenceRegistration.campaign_id == campaign_id,
+            PresenceRegistration.user_id == user_id,
+        )
+        if lock:
+            stmt = stmt.with_for_update(read=True)
+        row = (await self._session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return RegistrationState(id=row.id, status=row.status)
+
+    # ----------------------------------------------------------------- presence
+
+    async def recorded_presence(
+        self, campaign_id: uuid.UUID, participant_user_id: uuid.UUID
+    ) -> RecordedPresence | None:
+        row = (
+            await self._session.execute(
+                select(PresenceRecord.id, PresenceRecord.validated_at).where(
+                    PresenceRecord.campaign_id == campaign_id,
+                    PresenceRecord.participant_user_id == participant_user_id,
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return RecordedPresence(id=row.id, validated_at=row.validated_at)
+
+    async def presence_by_id(self, presence_id: uuid.UUID) -> RecordedPresence | None:
+        row = (
+            await self._session.execute(
+                select(PresenceRecord.id, PresenceRecord.validated_at).where(
+                    PresenceRecord.id == presence_id
+                )
+            )
+        ).one_or_none()
+        if row is None:
+            return None
+        return RecordedPresence(id=row.id, validated_at=row.validated_at)
+
+    async def insert_presence(
+        self,
+        *,
+        campaign_id: uuid.UUID,
+        participant_user_id: uuid.UUID,
+        registration_id: uuid.UUID,
+        agent_user_id: uuid.UUID,
+        source: PresenceSource,
+    ) -> RecordedPresence:
+        row = (
+            await self._session.execute(
+                insert(PresenceRecord)
+                .values(
+                    id=uuid.uuid4(),
+                    campaign_id=campaign_id,
+                    participant_user_id=participant_user_id,
+                    registration_id=registration_id,
+                    agent_user_id=agent_user_id,
+                    source=source.value,
+                    validated_at=db_clock(),
+                )
+                .returning(PresenceRecord.id, PresenceRecord.validated_at)
+            )
+        ).one()
+        return RecordedPresence(id=row.id, validated_at=row.validated_at)
