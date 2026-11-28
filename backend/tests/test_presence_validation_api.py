@@ -1113,10 +1113,16 @@ async def test_failure_after_the_presence_insert_leaves_nothing(
 async def test_writes_use_the_wall_clock_after_lock_waits(
     auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
 ) -> None:
-    """With ``now()`` the rows would carry the transaction start, before the wait (D4)."""
+    """With ``now()`` the rows would carry the transaction start, before the wait (D4).
+
+    ``validated_at`` is the consumption instant (one clock value, checked against the
+    window), so it equals ``consumed_at``.
+    """
     s = await _scenario(auth_client, rbac_user_factory)
     async with _factory()() as blocker:
-        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        await blocker.execute(
+            select(Passport.id).where(Passport.id == s.passport_id).with_for_update()
+        )
         task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
         await _wait_for_lock_waiters(1)
         await asyncio.sleep(2)
@@ -1130,6 +1136,7 @@ async def test_writes_use_the_wall_clock_after_lock_waits(
     (operation,) = await _operations(s.campaign_id)
     (row,) = await _session_rows(s.passport_id)
     assert row.consumed_at is not None
+    assert presence.validated_at == row.consumed_at
     for value in (presence.validated_at, operation.created_at):
         assert value >= released_at
 
@@ -1180,6 +1187,138 @@ async def test_window_closing_during_the_passport_wait_is_outside_the_window(
         await blocker.commit()
     _assert_rejected(await task, "PRESENCE_OUTSIDE_WINDOW", 409)
     assert await _presences(s.campaign_id) == []
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
+# ------------------------------------------- clock after the LAST lock (review P1)
+
+
+async def _close_window_in(campaign_id: uuid.UUID, seconds: float) -> None:
+    async with _factory()() as session:
+        await session.execute(
+            text(
+                "UPDATE presence_campaigns SET presence_closes_at = clock_timestamp() "
+                "+ make_interval(secs => :s) WHERE id = :c"
+            ),
+            {"s": seconds, "c": campaign_id},
+        )
+        await session.commit()
+
+
+async def _confirm_behind_a_registration_lock(
+    client: AsyncClient,
+    s: Scenario,
+    issued: dict[str, Any],
+    hold_seconds: float,
+) -> Response:
+    """Staff-like ``FOR UPDATE`` on the registration: the confirmation holds the user,
+    Passport and session locks, then waits on the registration, its LAST lock."""
+    async with _factory()() as staff:
+        await staff.execute(
+            select(PresenceRegistration.id)
+            .where(
+                PresenceRegistration.campaign_id == s.campaign_id,
+                PresenceRegistration.user_id == s.participant.user_id,
+            )
+            .with_for_update()
+        )
+        task = asyncio.create_task(_confirm(client, s.agent, s.campaign_id, _qr(issued)))
+        await _wait_for_lock_waiters(1)
+        await asyncio.sleep(hold_seconds)
+        await staff.commit()
+    return await task
+
+
+async def test_window_closing_during_the_registration_wait_is_outside_the_window(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _close_window_in(s.campaign_id, 1.5)
+    response = await _confirm_behind_a_registration_lock(auth_client, s, s.issued, 2.5)
+    _assert_rejected(response, "PRESENCE_OUTSIDE_WINDOW", 409)
+    assert await _presences(s.campaign_id) == []
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+    assert [o.reason_code for o in await _operations(s.campaign_id)] == ["PRESENCE_OUTSIDE_WINDOW"]
+
+
+async def test_session_expiring_during_the_registration_wait_is_expired(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _shift_expiry(s.passport_id, 1.5)
+    response = await _confirm_behind_a_registration_lock(auth_client, s, s.issued, 2.5)
+    _assert_rejected(response, "PRESENCE_CREDENTIAL_EXPIRED", 410)
+    assert await _presences(s.campaign_id) == []
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
+async def test_window_closing_during_the_registration_wait_beats_already_processed(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """With a stale clock, an existing presence would answer ``already_processed``
+    after the closing time instead of being judged outside the window."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    first = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert first.status_code == 201, first.text
+    second_session = await _issue(auth_client, s.participant)
+    await _close_window_in(s.campaign_id, 1.5)
+    response = await _confirm_behind_a_registration_lock(auth_client, s, second_session, 2.5)
+    _assert_rejected(response, "PRESENCE_OUTSIDE_WINDOW", 409)
+    assert len(await _presences(s.campaign_id)) == 1
+    assert sorted(o.result for o in await _operations(s.campaign_id)) == ["posted", "rejected"]
+
+
+async def test_session_expiring_during_the_registration_wait_beats_already_processed(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    first = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert first.status_code == 201, first.text
+    second_session = await _issue(auth_client, s.participant)
+    async with _factory()() as session:
+        await session.execute(
+            text(
+                "UPDATE presence_sessions SET expires_at = clock_timestamp() "
+                "+ make_interval(secs => 1.5) WHERE passport_id = :p AND consumed_at IS NULL"
+            ),
+            {"p": s.passport_id},
+        )
+        await session.commit()
+    response = await _confirm_behind_a_registration_lock(auth_client, s, second_session, 2.5)
+    _assert_rejected(response, "PRESENCE_CREDENTIAL_EXPIRED", 410)
+    assert sorted(o.result for o in await _operations(s.campaign_id)) == ["posted", "rejected"]
+
+
+_CONSUME_GUARDS = {
+    "window_closed": "UPDATE presence_campaigns SET presence_closes_at = clock_timestamp() "
+    "- interval '1 second' WHERE id = :c",
+    "window_not_open": "UPDATE presence_campaigns SET presence_opens_at = clock_timestamp() "
+    "+ interval '1 hour', presence_closes_at = clock_timestamp() + interval '2 hours' "
+    "WHERE id = :c",
+    "campaign_closed": "UPDATE presence_campaigns SET status = 'closed' WHERE id = :c",
+    "session_expired": "UPDATE presence_sessions SET expires_at = clock_timestamp() "
+    "- interval '1 second' WHERE passport_id = :p",
+}
+
+
+@pytest.mark.parametrize("guard", sorted(_CONSUME_GUARDS))
+async def test_consumption_itself_refuses_outside_the_window_or_after_expiry(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, guard: str
+) -> None:
+    """The atomic consumption is the last barrier, whatever the caller checked before."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    (row,) = await _session_rows(s.passport_id)
+    async with _factory()() as session:
+        repo = PresenceValidationRepository(session)
+        consumed_at = await repo.consume_session(row.id, s.campaign_id)
+        assert consumed_at is not None  # control: open window, live session
+        await session.rollback()
+        statement = _CONSUME_GUARDS[guard]
+        params = {"p": s.passport_id} if ":p" in statement else {"c": s.campaign_id}
+        await session.execute(text(statement), params)
+        await session.commit()
+        assert await repo.consume_session(row.id, s.campaign_id) is None
+        await session.rollback()
     assert (await _session_rows(s.passport_id))[0].consumed_at is None
 
 

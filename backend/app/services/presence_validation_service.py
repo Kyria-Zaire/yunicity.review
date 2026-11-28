@@ -6,14 +6,16 @@ Confirmation, in ONE transaction and in this order (CTO decisions E1 and E2 of 0
 2. existing operation of this agent and key -> replay, or ``409 IDEMPOTENCY_KEY_REUSED``;
 3. campaign (``FOR SHARE``): status ``open`` and ``opens_at <= clock < closes_at``;
 4. session looked up by digest WITHOUT lock -> unknown: ``INVALID``;
-5. Passport ``FOR UPDATE``, then the session re-read ``FOR UPDATE`` and every state
-   re-evaluated with ``clock_timestamp()`` -> gone (purged by 01B): ``INVALID``;
-6. self-validation -> expired (``EXPIRED``) -> Passport and account active ->
-   registration ``confirmed`` (``FOR SHARE``);
+5. every remaining lock: Passport ``FOR UPDATE``, session re-read ``FOR UPDATE``,
+   registration ``FOR SHARE``; THEN one ``clock_timestamp()`` read, behind every lock
+   wait;
+6. on that clock: window (``OUTSIDE_WINDOW``) -> session gone, purged by 01B
+   (``INVALID``) -> self-validation -> expired (``EXPIRED``) -> Passport and account
+   active -> registration ``confirmed``;
 7. presence already recorded -> ``already_processed``, the session is NOT consumed;
 8. session already consumed -> ``USED``;
-9. window re-checked on the clock read after the last lock, atomic consumption,
-   presence and ``posted`` operation, commit.
+9. atomic consumption guarded by expiry AND window on one clock value (which becomes
+   ``validated_at``), presence and ``posted`` operation, commit.
 
 Business refusals are stored as ``rejected`` operations and committed before the error
 is raised (E3). A unique violation is never followed by a second write: the key race is
@@ -314,9 +316,18 @@ class PresenceValidationService:
         ref = await repo.find_session(digest)
         if ref is None:
             raise await reject(PresenceErrorCode.CREDENTIAL_INVALID, None)
+        # Every remaining lock, in the E1 order, BEFORE any time-based decision.
         passport = await repo.passport_state(ref.passport_id, lock=True)
         state = await repo.session_state(ref.id, lock=True)
+        registration = await repo.registration_state(campaign_id, ref.user_id, lock=True)
+        # Clock read after the LAST lock: any wait above is behind this instant (P1).
         now = await repo.clock_now()
+
+        if not is_within_window(window.presence_opens_at, window.presence_closes_at, now):
+            # The window closed while this request waited for a lock.
+            raise await reject(
+                PresenceErrorCode.OUTSIDE_WINDOW, state.user_id if state is not None else None
+            )
         if passport is None or state is None:
             # Purged by an issuance (01B) while this request waited for the Passport.
             raise await reject(PresenceErrorCode.CREDENTIAL_INVALID, None)
@@ -329,7 +340,6 @@ class PresenceValidationService:
         if account is None or not account.is_available or passport.status != PassportStatus.ACTIVE:
             raise await reject(PresenceErrorCode.PASSPORT_NOT_ACTIVE, participant)
 
-        registration = await repo.registration_state(campaign_id, participant, lock=True)
         if registration is None:
             raise await reject(PresenceErrorCode.NOT_REGISTERED, participant)
         if registration.status != PresenceRegistrationStatus.CONFIRMED:
@@ -360,11 +370,13 @@ class PresenceValidationService:
         if state.consumed:
             raise await reject(PresenceErrorCode.CREDENTIAL_USED, participant)
 
-        # The window may have closed while this request waited for the Passport lock.
-        if not is_within_window(window.presence_opens_at, window.presence_closes_at, now):
-            raise await reject(PresenceErrorCode.OUTSIDE_WINDOW, participant)
-        if not await repo.consume_session(state.id):
-            # Expired between the re-read and this statement: nothing was written.
+        consumed_at = await repo.consume_session(state.id, campaign_id)
+        if consumed_at is None:
+            # Window closed or session expired between the clock read and this atomic
+            # statement (the session row is locked: nothing else can stop it).
+            late = await repo.clock_now()
+            if not is_within_window(window.presence_opens_at, window.presence_closes_at, late):
+                raise await reject(PresenceErrorCode.OUTSIDE_WINDOW, participant)
             raise await reject(PresenceErrorCode.CREDENTIAL_EXPIRED, participant)
         presence = await repo.insert_presence(
             campaign_id=campaign_id,
@@ -372,6 +384,7 @@ class PresenceValidationService:
             registration_id=registration.id,
             agent_user_id=agent_user_id,
             source=digest.source,
+            validated_at=consumed_at,
         )
         operation = await repo.insert_operation(
             campaign_id=campaign_id,

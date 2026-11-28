@@ -1,6 +1,7 @@
 """Data access for agent presence validation (PASSPORT-PRESENCE-01C, ADR § 7).
 
-Lock order, identical for every confirmation (CTO decision E1 of 01C):
+Lock order, identical for every confirmation (CTO decision E1 of 01C, amended after the
+review of e824f6bb):
 
     assignment (FOR SHARE) -> campaign (FOR SHARE) -> session lookup WITHOUT lock
     -> Passport (FOR UPDATE) -> session re-read by id (FOR UPDATE) -> registration
@@ -10,10 +11,11 @@ No session row is ever locked before its Passport, as in the 01B issuance (Passp
 sessions): this excludes a deadlock with the purge of expired sessions.
 
 Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is
-read by a separate statement *after* a lock is granted (``clock_now``): an expression in
-the select list of a locking query may be evaluated before the lock wait. Writes set
-``consumed_at``, ``validated_at`` and ``created_at`` from the same clock explicitly; the
-``now()`` server defaults of the models are never relied upon.
+read by a separate statement *after the last lock* is granted (``clock_now``): an
+expression in the select list of a locking query may be evaluated before the lock wait.
+The consumption re-checks expiry and the campaign window atomically on ONE clock value,
+which also becomes ``consumed_at`` and the presence ``validated_at``; ``created_at`` is
+set from the same clock explicitly. The ``now()`` server defaults are never relied upon.
 
 Only peppered digests are read or written; this module never sees a clear credential.
 """
@@ -75,6 +77,7 @@ class CampaignWindow:
 class SessionRef:
     id: uuid.UUID
     passport_id: uuid.UUID
+    user_id: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,14 +244,14 @@ class PresenceValidationRepository:
         )
         row = (
             await self._session.execute(
-                select(PresenceSession.id, PresenceSession.passport_id).where(
-                    column == credential.digest
-                )
+                select(
+                    PresenceSession.id, PresenceSession.passport_id, PresenceSession.user_id
+                ).where(column == credential.digest)
             )
         ).one_or_none()
         if row is None:
             return None
-        return SessionRef(id=row.id, passport_id=row.passport_id)
+        return SessionRef(id=row.id, passport_id=row.passport_id, user_id=row.user_id)
 
     async def passport_state(self, passport_id: uuid.UUID, *, lock: bool) -> PassportState | None:
         stmt = select(Passport.status, Passport.passport_number).where(Passport.id == passport_id)
@@ -279,19 +282,34 @@ class PresenceValidationRepository:
             consumed=row.consumed_at is not None,
         )
 
-    async def consume_session(self, session_id: uuid.UUID) -> bool:
-        """Atomic single use, in the transaction that inserts the presence (ADR § 6)."""
+    async def consume_session(
+        self, session_id: uuid.UUID, campaign_id: uuid.UUID
+    ) -> datetime | None:
+        """Atomic single use, in the transaction that inserts the presence (ADR § 6).
+
+        One ``clock_timestamp()`` value (a CTE, evaluated once) is compared with the
+        session expiry AND the campaign window, and becomes ``consumed_at``: a session
+        is never consumed outside ``opens_at <= t < closes_at`` nor at or after
+        ``expires_at``, however long the caller waited before this statement. Returns
+        that instant, or ``None`` if nothing was consumed.
+        """
+        clock = select(db_clock().label("at")).cte("presence_consume_clock")
         result = await self._session.execute(
             update(PresenceSession)
             .where(
                 PresenceSession.id == session_id,
                 PresenceSession.consumed_at.is_(None),
-                PresenceSession.expires_at > db_clock(),
+                PresenceSession.expires_at > clock.c.at,
+                PresenceCampaign.id == campaign_id,
+                PresenceCampaign.status == PresenceCampaignStatus.OPEN.value,
+                PresenceCampaign.presence_opens_at <= clock.c.at,
+                PresenceCampaign.presence_closes_at > clock.c.at,
             )
-            .values(consumed_at=db_clock())
-            .returning(PresenceSession.id)
+            .values(consumed_at=clock.c.at)
+            .returning(PresenceSession.consumed_at)
         )
-        return result.scalar_one_or_none() is not None
+        consumed_at: datetime | None = result.scalar_one_or_none()
+        return consumed_at
 
     # -------------------------------------------------------------- participant
 
@@ -367,7 +385,9 @@ class PresenceValidationRepository:
         registration_id: uuid.UUID,
         agent_user_id: uuid.UUID,
         source: PresenceSource,
+        validated_at: datetime,
     ) -> RecordedPresence:
+        """``validated_at`` is the consumption instant, inside the campaign window."""
         row = (
             await self._session.execute(
                 insert(PresenceRecord)
@@ -378,7 +398,7 @@ class PresenceValidationRepository:
                     registration_id=registration_id,
                     agent_user_id=agent_user_id,
                     source=source.value,
-                    validated_at=db_clock(),
+                    validated_at=validated_at,
                 )
                 .returning(PresenceRecord.id, PresenceRecord.validated_at)
             )
