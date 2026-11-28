@@ -1,0 +1,1320 @@
+"""PASSPORT-PRESENCE-01 (01C) — agent validation, flag ON.
+
+Covers ADR § 5, § 7 and § 8 and PRD § 6 with the CTO decisions E1-E12 and rule C5 of
+01C: assignment before any lookup (no oracle), single lock order with the Passport
+locked before any session, session states re-evaluated on ``clock_timestamp()``,
+persisted and non-persisted refusals, idempotent replay, the local safe parser (no
+echo), the minimised preview, rate limits, and no clear credential or reward effect.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import hashlib
+import json
+import logging
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from app.api.v1 import presence_agent
+from app.core import rate_limit
+from app.core.config import get_settings
+from app.core.presence_constants import PRESENCE_AGENT_BODY_MAX_BYTES
+from app.core.presence_credentials import (
+    manual_code_hmac,
+    normalize_manual_code,
+    parse_qr_payload,
+    qr_token_hmac,
+)
+from app.db.session import get_session_factory
+from app.integrations.redis import get_redis_client
+from app.models.passport import Passport
+from app.models.presence import (
+    PresenceAgentAssignment,
+    PresenceCampaign,
+    PresenceOperation,
+    PresenceRecord,
+    PresenceRegistration,
+    PresenceSession,
+)
+from app.models.user import User
+from app.models.user_profile import UserProfile
+from app.repositories.presence_validation_repository import PresenceValidationRepository
+from httpx import AsyncClient, Response
+from sqlalchemy import delete, func, select, text, update
+
+from tests.conftest_passport import activate_passport, create_verified_org_with_offer
+from tests.conftest_rbac import AuthenticatedUser, RbacUserFactory, auth_header
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+SESSION_URL = "/api/v1/passport/me/presence-session"
+BASE = "/api/v1/presence/campaigns"
+#: Test-only value, not a secret.
+_TEST_PEPPER = "test-only-presence-pepper-not-a-secret-0001"
+#: Test-only value, not a secret (>= 32 characters, distinct from the others).
+_TEST_RATE_LIMIT_PEPPER = "test-only-rate-limit-pepper-not-a-secret-01"
+_MARKER = "SECRET-MARKER-01C-9e4b"
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+_EFFECT_TABLES = (
+    "yuni_transactions",
+    "passport_stamps",
+    "citizen_local_stamps",
+    "passport_offer_redemptions",
+    "reputation_events",
+    "user_passport_challenges",
+    "passport_challenge_progress_events",
+)
+_INVALID_BODY = {
+    "detail": "Identifiant de présence invalide.",
+    "code": "PRESENCE_CREDENTIAL_INVALID",
+    "errors": [],
+}
+
+
+@pytest.fixture
+def auth_env(auth_env: None, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Flag on before the application is built (routes are mounted at startup)."""
+    monkeypatch.setenv("PRESENCE_VALIDATION_ENABLED", "true")
+    monkeypatch.setenv("PRESENCE_TOKEN_PEPPER", _TEST_PEPPER)
+    monkeypatch.setenv("RATE_LIMIT_KEY_PEPPER", _TEST_RATE_LIMIT_PEPPER)
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+async def _clear_redis_rate_limits(auth_client: AsyncClient) -> AsyncIterator[None]:
+    _ = auth_client
+    redis = get_redis_client()
+    assert redis is not None, "presence requires Redis (D2 of 01B)"
+    await redis.flushdb()
+    yield
+    await redis.flushdb()
+
+
+# ------------------------------------------------------------------- helpers
+
+
+def _factory() -> Any:
+    factory = get_session_factory()
+    assert factory is not None
+    return factory
+
+
+async def _db_clock() -> datetime:
+    async with _factory()() as session:
+        value: datetime = (await session.execute(text("SELECT clock_timestamp()"))).scalar_one()
+        return value
+
+
+async def _campaign(
+    *, status: str = "open", opens_in: timedelta | None = None, lasts: timedelta | None = None
+) -> uuid.UUID:
+    now = await _db_clock()
+    opens = now + (opens_in if opens_in is not None else timedelta(hours=-1))
+    closes = opens + (lasts if lasts is not None else timedelta(hours=2))
+    async with _factory()() as session:
+        org, _offer = await create_verified_org_with_offer(
+            session, slug_suffix=uuid.uuid4().hex[:8]
+        )
+        campaign = PresenceCampaign(
+            organization_id=org.id,
+            city="Reims",
+            title="Atelier pilote",
+            status=status,
+            presence_opens_at=opens,
+            presence_closes_at=closes,
+        )
+        session.add(campaign)
+        await session.commit()
+        return campaign.id
+
+
+async def _register(campaign_id: uuid.UUID, user_id: uuid.UUID, status: str = "confirmed") -> None:
+    async with _factory()() as session:
+        session.add(PresenceRegistration(campaign_id=campaign_id, user_id=user_id, status=status))
+        await session.commit()
+
+
+async def _assign(campaign_id: uuid.UUID, agent_id: uuid.UUID, status: str = "active") -> None:
+    async with _factory()() as session:
+        session.add(
+            PresenceAgentAssignment(campaign_id=campaign_id, agent_user_id=agent_id, status=status)
+        )
+        await session.commit()
+
+
+async def _participant(
+    client: AsyncClient, factory: RbacUserFactory, *, full_name: str = "Dominique Martin"
+) -> tuple[AuthenticatedUser, uuid.UUID]:
+    user = await factory()
+    passport = await activate_passport(client, user.access_token)
+    async with _factory()() as session:
+        await session.execute(
+            update(User).where(User.id == user.user_id).values(full_name=full_name)
+        )
+        await session.commit()
+    return user, uuid.UUID(str(passport["id"]))
+
+
+async def _issue(client: AsyncClient, user: AuthenticatedUser) -> dict[str, Any]:
+    response = await client.post(SESSION_URL, headers=auth_header(user.access_token))
+    assert response.status_code == 201, response.text
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def _qr(issued: dict[str, Any]) -> dict[str, str]:
+    return {"type": "qr", "value": issued["qr_payload"]}
+
+
+def _manual(issued: dict[str, Any]) -> dict[str, str]:
+    return {"type": "manual", "value": issued["manual_code"]}
+
+
+async def _confirm(
+    client: AsyncClient,
+    agent: AuthenticatedUser,
+    campaign_id: uuid.UUID,
+    credential: dict[str, str],
+    key: uuid.UUID | None = None,
+) -> Response:
+    return await client.post(
+        f"{BASE}/{campaign_id}/confirmations",
+        json={"client_operation_id": str(key or uuid.uuid4()), "credential": credential},
+        headers=auth_header(agent.access_token),
+    )
+
+
+async def _resolve(
+    client: AsyncClient,
+    agent: AuthenticatedUser,
+    campaign_id: uuid.UUID,
+    credential: dict[str, str],
+) -> Response:
+    return await client.post(
+        f"{BASE}/{campaign_id}/resolve",
+        json={"credential": credential},
+        headers=auth_header(agent.access_token),
+    )
+
+
+async def _operations(campaign_id: uuid.UUID) -> list[PresenceOperation]:
+    async with _factory()() as session:
+        result = await session.execute(
+            select(PresenceOperation)
+            .where(PresenceOperation.campaign_id == campaign_id)
+            .order_by(PresenceOperation.created_at)
+        )
+        return list(result.scalars().all())
+
+
+async def _presences(campaign_id: uuid.UUID) -> list[PresenceRecord]:
+    async with _factory()() as session:
+        result = await session.execute(
+            select(PresenceRecord).where(PresenceRecord.campaign_id == campaign_id)
+        )
+        return list(result.scalars().all())
+
+
+async def _session_rows(passport_id: uuid.UUID) -> list[PresenceSession]:
+    async with _factory()() as session:
+        result = await session.execute(
+            select(PresenceSession)
+            .where(PresenceSession.passport_id == passport_id)
+            .order_by(PresenceSession.created_at)
+        )
+        return list(result.scalars().all())
+
+
+async def _all_operation_count() -> int:
+    async with _factory()() as session:
+        return int(
+            (
+                await session.execute(select(func.count()).select_from(PresenceOperation))
+            ).scalar_one()
+        )
+
+
+async def _effect_counts() -> dict[str, int]:
+    async with _factory()() as session:
+        return {
+            table: int((await session.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one())
+            for table in _EFFECT_TABLES
+        }
+
+
+async def _shift_expiry(passport_id: uuid.UUID, seconds: float) -> None:
+    async with _factory()() as session:
+        await session.execute(
+            text(
+                "UPDATE presence_sessions SET expires_at = clock_timestamp() "
+                "+ make_interval(secs => :s) WHERE passport_id = :id"
+            ),
+            {"s": seconds, "id": passport_id},
+        )
+        await session.commit()
+
+
+async def _wait_for_lock_waiters(expected: int, timeout: float = 15.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        async with _factory()() as session:
+            waiting = (
+                await session.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+                    )
+                )
+            ).scalar_one()
+        if int(waiting) >= expected:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"expected {expected} lock waiter(s)")
+
+
+def _secrets_of(issued: dict[str, Any]) -> list[str]:
+    token = parse_qr_payload(issued["qr_payload"])
+    code = normalize_manual_code(issued["manual_code"])
+    assert token is not None and code is not None
+    return [
+        issued["qr_payload"],
+        token,
+        issued["manual_code"],
+        code,
+        qr_token_hmac(token, _TEST_PEPPER),
+        manual_code_hmac(code, _TEST_PEPPER),
+    ]
+
+
+@dataclass
+class Scenario:
+    campaign_id: uuid.UUID
+    agent: AuthenticatedUser
+    participant: AuthenticatedUser
+    passport_id: uuid.UUID
+    issued: dict[str, Any]
+
+
+async def _scenario(
+    client: AsyncClient, factory: RbacUserFactory, *, registered: bool = True
+) -> Scenario:
+    campaign_id = await _campaign()
+    agent = await factory()
+    await _assign(campaign_id, agent.user_id)
+    participant, passport_id = await _participant(client, factory)
+    if registered:
+        await _register(campaign_id, participant.user_id)
+    issued = await _issue(client, participant)
+    return Scenario(campaign_id, agent, participant, passport_id, issued)
+
+
+def _assert_rejected(response: Response, code: str, status: int) -> dict[str, Any]:
+    assert response.status_code == status, response.text
+    body: dict[str, Any] = response.json()
+    assert body["code"] == code
+    assert set(body) == {"detail", "code", "errors", "operation_id", "replayed"}
+    assert body["replayed"] is False
+    return body
+
+
+# --------------------------------------------------------------- authorization
+
+
+async def test_anonymous_is_refused_on_every_agent_route_without_write(
+    auth_client: AsyncClient,
+) -> None:
+    campaign_id = uuid.uuid4()
+    calls = [
+        ("GET", f"{BASE}/assigned", None),
+        ("POST", f"{BASE}/{campaign_id}/resolve", {"credential": {"type": "qr", "value": "x"}}),
+        (
+            "POST",
+            f"{BASE}/{campaign_id}/confirmations",
+            {"client_operation_id": str(uuid.uuid4()), "credential": {"type": "qr", "value": "x"}},
+        ),
+        ("GET", f"{BASE}/{campaign_id}/operations/{uuid.uuid4()}", None),
+    ]
+    for method, url, body in calls:
+        response = await auth_client.request(method, url, json=body)
+        assert response.status_code == 401, (url, response.text)
+    assert await _all_operation_count() == 0
+
+
+@pytest.mark.parametrize("case", ["unassigned", "revoked", "unknown_campaign"])
+async def test_unassigned_agent_gets_the_same_403_without_any_lookup(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    scenario = await _scenario(auth_client, rbac_user_factory)
+    outsider = await rbac_user_factory()
+    campaign_id = scenario.campaign_id
+    if case == "revoked":
+        await _assign(campaign_id, outsider.user_id, status="revoked")
+    elif case == "unknown_campaign":
+        campaign_id = uuid.uuid4()
+
+    async def _no_lookup(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("credential looked up before the assignment check")
+
+    monkeypatch.setattr(PresenceValidationRepository, "find_session", _no_lookup)
+    bodies: set[str] = set()
+    for credential in (_qr(scenario.issued), {"type": "qr", "value": "garbage"}):
+        for response in (
+            await _resolve(auth_client, outsider, campaign_id, credential),
+            await _confirm(auth_client, outsider, campaign_id, credential),
+        ):
+            assert response.status_code == 403
+            assert response.json()["code"] == "PRESENCE_AGENT_NOT_ASSIGNED"
+            bodies.add(response.text)
+    malformed = await auth_client.post(
+        f"{BASE}/{campaign_id}/confirmations",
+        content=b"{not json",
+        headers={**auth_header(outsider.access_token), "content-type": "application/json"},
+    )
+    assert malformed.status_code == 403
+    bodies.add(malformed.text)
+    operations = await auth_client.get(
+        f"{BASE}/{campaign_id}/operations/{uuid.uuid4()}",
+        headers=auth_header(outsider.access_token),
+    )
+    assert operations.status_code == 403
+    bodies.add(operations.text)
+    assert len(bodies) == 1  # identical answer whatever the credential or the campaign
+    assert await _all_operation_count() == 0
+    assert (await _session_rows(scenario.passport_id))[0].consumed_at is None
+
+
+async def test_assigned_lists_active_assignments_without_archived_campaigns(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    agent = await rbac_user_factory()
+    other = await rbac_user_factory()
+    ids = {status: await _campaign(status=status) for status in ("draft", "open", "closed")}
+    archived = await _campaign(status="archived")
+    revoked = await _campaign()
+    for campaign_id in (*ids.values(), archived):
+        await _assign(campaign_id, agent.user_id)
+    await _assign(revoked, agent.user_id, status="revoked")
+    await _assign(await _campaign(), other.user_id)
+
+    response = await auth_client.get(f"{BASE}/assigned", headers=auth_header(agent.access_token))
+
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert {item["id"] for item in body} == {str(i) for i in ids.values()}
+    assert all(
+        set(item)
+        == {"id", "title", "city", "status", "presence_opens_at", "presence_closes_at", "is_test"}
+        for item in body
+    )
+
+
+# ----------------------------------------------------------------- confirmation
+
+
+async def test_first_confirmation_posts_once_and_consumes_the_session(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    effects = await _effect_counts()
+    key = uuid.uuid4()
+
+    response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+
+    assert response.status_code == 201, response.text
+    assert response.headers["cache-control"] == "no-store"
+    body = response.json()
+    assert set(body) == {"operation_id", "result", "presence_id", "validated_at", "replayed"}
+    assert body["result"] == "posted" and body["replayed"] is False
+    (presence,) = await _presences(s.campaign_id)
+    assert str(presence.id) == body["presence_id"]
+    assert presence.participant_user_id == s.participant.user_id
+    assert presence.agent_user_id == s.agent.user_id
+    assert presence.source == "scan"
+    (operation,) = await _operations(s.campaign_id)
+    assert str(operation.id) == body["operation_id"]
+    assert (operation.result, operation.reason_code) == ("posted", None)
+    assert operation.client_operation_id == key
+    assert operation.presence_id == presence.id
+    assert operation.participant_user_id == s.participant.user_id
+    (row,) = await _session_rows(s.passport_id)
+    assert row.consumed_at is not None
+    # E5: the stored fingerprint is a peppered HMAC, not a digest linkable to the session.
+    token = parse_qr_payload(s.issued["qr_payload"])
+    assert token is not None
+    session_digest = qr_token_hmac(token, _TEST_PEPPER)
+    canonical = json.dumps(
+        {
+            "action": "confirm",
+            "campaign_id": str(s.campaign_id),
+            "credential_hmac": session_digest,
+            "source": "scan",
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    assert operation.request_fingerprint != hashlib.sha256(canonical.encode()).hexdigest()
+    assert operation.request_fingerprint != row.qr_token_hmac
+    assert await _effect_counts() == effects
+
+
+async def test_manual_code_confirms_with_the_manual_source(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    typed = s.issued["manual_code"].lower().replace("-", " ")
+    response = await _confirm(
+        auth_client, s.agent, s.campaign_id, {"type": "manual", "value": typed}
+    )
+    assert response.status_code == 201, response.text
+    (presence,) = await _presences(s.campaign_id)
+    assert presence.source == "manual"
+    (operation,) = await _operations(s.campaign_id)
+    assert operation.source == "manual"
+
+
+async def test_second_valid_confirmation_is_already_processed_without_consuming(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    second_agent = await rbac_user_factory()
+    await _assign(s.campaign_id, second_agent.user_id)
+    first = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert first.status_code == 201
+    other_session = await _issue(auth_client, s.participant)
+
+    second = await _confirm(auth_client, second_agent, s.campaign_id, _qr(other_session))
+
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["result"] == "already_processed" and body["replayed"] is False
+    assert body["presence_id"] == first.json()["presence_id"]
+    assert len(await _presences(s.campaign_id)) == 1
+    rows = await _session_rows(s.passport_id)
+    assert [r.consumed_at is not None for r in rows] == [True, False]
+    results = [(o.result, o.agent_user_id) for o in await _operations(s.campaign_id)]
+    assert results == [("posted", s.agent.user_id), ("already_processed", second_agent.user_id)]
+
+
+async def test_consumed_session_is_already_processed_here_and_used_elsewhere(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    assert (await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))).status_code == 201
+    again = await _confirm(auth_client, s.agent, s.campaign_id, _manual(s.issued))
+    assert again.status_code == 200 and again.json()["result"] == "already_processed"
+
+    other_campaign = await _campaign()
+    await _assign(other_campaign, s.agent.user_id)
+    await _register(other_campaign, s.participant.user_id)
+    used = await _confirm(auth_client, s.agent, other_campaign, _qr(s.issued))
+    _assert_rejected(used, "PRESENCE_CREDENTIAL_USED", 409)
+    assert await _presences(other_campaign) == []
+    (operation,) = await _operations(other_campaign)
+    assert (operation.result, operation.reason_code) == ("rejected", "PRESENCE_CREDENTIAL_USED")
+    assert operation.participant_user_id == s.participant.user_id
+
+
+# ------------------------------------------------------------------ refusals
+
+
+@pytest.mark.parametrize(
+    ("status", "opens_in", "lasts", "code"),
+    [
+        ("draft", None, None, "PRESENCE_CAMPAIGN_NOT_OPEN"),
+        ("closed", None, None, "PRESENCE_CAMPAIGN_NOT_OPEN"),
+        ("archived", None, None, "PRESENCE_CAMPAIGN_NOT_OPEN"),
+        ("open", timedelta(hours=1), None, "PRESENCE_OUTSIDE_WINDOW"),
+        ("open", timedelta(hours=-2), timedelta(hours=1), "PRESENCE_OUTSIDE_WINDOW"),
+    ],
+)
+async def test_campaign_state_and_window_refusals_are_stored_without_lookup(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    status: str,
+    opens_in: timedelta | None,
+    lasts: timedelta | None,
+    code: str,
+) -> None:
+    campaign_id = await _campaign(status=status, opens_in=opens_in, lasts=lasts)
+    agent = await rbac_user_factory()
+    await _assign(campaign_id, agent.user_id)
+    participant, passport_id = await _participant(auth_client, rbac_user_factory)
+    await _register(campaign_id, participant.user_id)
+    issued = await _issue(auth_client, participant)
+
+    response = await _confirm(auth_client, agent, campaign_id, _qr(issued))
+
+    body = _assert_rejected(response, code, 409)
+    (operation,) = await _operations(campaign_id)
+    assert str(operation.id) == body["operation_id"]
+    assert (operation.result, operation.reason_code) == ("rejected", code)
+    assert operation.participant_user_id is None  # credential never looked up
+    assert await _presences(campaign_id) == []
+    assert (await _session_rows(passport_id))[0].consumed_at is None
+    resolved = await _resolve(auth_client, agent, campaign_id, _qr(issued))
+    assert (resolved.status_code, resolved.json()["code"]) == (409, code)
+
+
+async def test_unknown_credential_is_stored_as_invalid(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    unknown = {"type": "manual", "value": "ZZZZ-ZZZZ"}
+    body = _assert_rejected(
+        await _confirm(auth_client, s.agent, s.campaign_id, unknown),
+        "PRESENCE_CREDENTIAL_INVALID",
+        422,
+    )
+    (operation,) = await _operations(s.campaign_id)
+    assert str(operation.id) == body["operation_id"]
+    assert operation.participant_user_id is None
+    resolved = await _resolve(auth_client, s.agent, s.campaign_id, unknown)
+    assert resolved.status_code == 422
+
+
+async def test_expired_session_is_expired_and_purged_one_is_invalid(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _shift_expiry(s.passport_id, -1)
+    assert (await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))).status_code == 410
+    _assert_rejected(
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)),
+        "PRESENCE_CREDENTIAL_EXPIRED",
+        410,
+    )
+    # The next issuance purges the expired session (01B): the old QR is now unknown.
+    await _issue(auth_client, s.participant)
+    _assert_rejected(
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)),
+        "PRESENCE_CREDENTIAL_INVALID",
+        422,
+    )
+    reasons = [o.reason_code for o in await _operations(s.campaign_id)]
+    assert reasons == ["PRESENCE_CREDENTIAL_EXPIRED", "PRESENCE_CREDENTIAL_INVALID"]
+    assert await _presences(s.campaign_id) == []
+
+
+@pytest.mark.parametrize("kind", ["qr", "manual"])
+async def test_self_validation_is_refused_for_scan_and_code(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, kind: str
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _assign(s.campaign_id, s.participant.user_id)
+    credential = _qr(s.issued) if kind == "qr" else _manual(s.issued)
+    _assert_rejected(
+        await _confirm(auth_client, s.participant, s.campaign_id, credential),
+        "PRESENCE_SELF_VALIDATION_FORBIDDEN",
+        403,
+    )
+    resolved = await _resolve(auth_client, s.participant, s.campaign_id, credential)
+    assert resolved.status_code == 403
+    (operation,) = await _operations(s.campaign_id)
+    assert operation.participant_user_id == s.participant.user_id
+    assert await _presences(s.campaign_id) == []
+
+
+@pytest.mark.parametrize("case", ["passport_suspended", "account_inactive", "deletion_requested"])
+async def test_unavailable_participant_is_passport_not_active(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, case: str
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as session:
+        if case == "passport_suspended":
+            await session.execute(
+                update(Passport).where(Passport.id == s.passport_id).values(status="suspended")
+            )
+        elif case == "account_inactive":
+            await session.execute(
+                update(User).where(User.id == s.participant.user_id).values(is_active=False)
+            )
+        else:
+            await session.execute(
+                update(User)
+                .where(User.id == s.participant.user_id)
+                .values(deletion_requested_at=func.now())
+            )
+        await session.commit()
+
+    assert (await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))).status_code == 403
+    _assert_rejected(
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)),
+        "PASSPORT_NOT_ACTIVE",
+        403,
+    )
+    assert await _presences(s.campaign_id) == []
+
+
+@pytest.mark.parametrize("registration", [None, "cancelled"])
+async def test_missing_or_cancelled_registration_is_refused(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, registration: str | None
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory, registered=False)
+    if registration is not None:
+        await _register(s.campaign_id, s.participant.user_id, status=registration)
+    code = "PRESENCE_NOT_REGISTERED" if registration is None else "PRESENCE_REGISTRATION_CANCELLED"
+    _assert_rejected(await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)), code, 409)
+    (operation,) = await _operations(s.campaign_id)
+    assert (operation.reason_code, operation.participant_user_id) == (code, s.participant.user_id)
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
+# ----------------------------------------------------------------- idempotency
+
+
+async def test_same_key_and_payload_replays_the_same_answer(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    key = uuid.uuid4()
+    first = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    replay = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    assert (first.status_code, replay.status_code) == (201, 201)
+    assert replay.json() == {**first.json(), "replayed": True}
+    assert len(await _operations(s.campaign_id)) == 1
+
+
+async def test_same_key_with_another_payload_is_refused_without_a_row(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    key = uuid.uuid4()
+    assert (
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    ).status_code == 201
+    reused = await _confirm(auth_client, s.agent, s.campaign_id, _manual(s.issued), key)
+    assert reused.status_code == 409
+    assert reused.json()["code"] == "IDEMPOTENCY_KEY_REUSED"
+    assert "operation_id" not in reused.json()
+    assert len(await _operations(s.campaign_id)) == 1
+
+
+async def test_a_rejection_is_replayed_and_a_new_scan_needs_a_new_key(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory, registered=False)
+    key = uuid.uuid4()
+    first = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    first_body = _assert_rejected(first, "PRESENCE_NOT_REGISTERED", 409)
+    await _register(s.campaign_id, s.participant.user_id)
+
+    replay = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    assert replay.status_code == 409
+    assert replay.json() == {**first_body, "replayed": True}
+    fresh = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert fresh.status_code == 201
+    assert [o.result for o in await _operations(s.campaign_id)] == ["rejected", "posted"]
+
+
+async def test_keys_are_scoped_per_agent(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    second_agent = await rbac_user_factory()
+    await _assign(s.campaign_id, second_agent.user_id)
+    key = uuid.uuid4()
+    assert (
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    ).status_code == 201
+    other = await _confirm(auth_client, second_agent, s.campaign_id, _manual(s.issued), key)
+    assert other.status_code == 200 and other.json()["replayed"] is False
+    assert len(await _operations(s.campaign_id)) == 2
+
+
+async def test_concurrent_requests_with_one_key_write_one_operation(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    key = uuid.uuid4()
+    responses = await asyncio.gather(
+        *(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key) for _ in range(4))
+    )
+    assert {r.status_code for r in responses} == {201}
+    assert sorted(r.json()["replayed"] for r in responses) == [False, True, True, True]
+    assert len({r.json()["operation_id"] for r in responses}) == 1
+    assert len(await _operations(s.campaign_id)) == 1
+    assert len(await _presences(s.campaign_id)) == 1
+
+
+# ----------------------------------------------------------- operation status
+
+
+async def test_operation_status_is_restricted_to_its_active_author(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    second_agent = await rbac_user_factory()
+    await _assign(s.campaign_id, second_agent.user_id)
+    key = uuid.uuid4()
+    posted = (await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)).json()
+    url = f"{BASE}/{s.campaign_id}/operations/{key}"
+
+    mine = await auth_client.get(url, headers=auth_header(s.agent.access_token))
+    assert mine.status_code == 200
+    assert mine.json() == {
+        "operation_id": posted["operation_id"],
+        "result": "posted",
+        "reason_code": None,
+        "presence_id": posted["presence_id"],
+        "recorded_at": mine.json()["recorded_at"],
+    }
+    unknown = await auth_client.get(
+        f"{BASE}/{s.campaign_id}/operations/{uuid.uuid4()}",
+        headers=auth_header(s.agent.access_token),
+    )
+    assert (unknown.status_code, unknown.json()["code"]) == (404, "PRESENCE_OPERATION_NOT_FOUND")
+    other = await auth_client.get(url, headers=auth_header(second_agent.access_token))
+    assert other.status_code == 404
+    elsewhere = await _campaign()
+    await _assign(elsewhere, s.agent.user_id)
+    wrong_campaign = await auth_client.get(
+        f"{BASE}/{elsewhere}/operations/{key}", headers=auth_header(s.agent.access_token)
+    )
+    assert wrong_campaign.status_code == 404
+
+    async with _factory()() as session:
+        await session.execute(
+            update(PresenceAgentAssignment)
+            .where(PresenceAgentAssignment.agent_user_id == s.agent.user_id)
+            .values(status="revoked")
+        )
+        await session.commit()
+    revoked = await auth_client.get(url, headers=auth_header(s.agent.access_token))
+    assert (revoked.status_code, revoked.json()["code"]) == (403, "PRESENCE_AGENT_NOT_ASSIGNED")
+
+
+# ---------------------------------------------------------------------- resolve
+
+
+async def test_resolve_returns_a_minimised_preview_and_writes_nothing(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as session:
+        number = (
+            await session.execute(
+                select(Passport.passport_number).where(Passport.id == s.passport_id)
+            )
+        ).scalar_one()
+        # No public display name: the fallback (first word of full_name) applies.
+        await session.execute(
+            update(UserProfile)
+            .where(UserProfile.user_id == s.participant.user_id)
+            .values(display_name="   ")
+        )
+        await session.commit()
+
+    response = await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json() == {
+        "participant": {
+            "display_name": "Dominique",
+            "initial": "M",
+            "passport_masked": f"•••• {number[-4:]}",
+        },
+        "registration_status": "confirmed",
+        "presence_status": "none",
+        "eligible": True,
+        "reason_code": None,
+    }
+    assert "Martin" not in response.text and number not in response.text
+    assert await _all_operation_count() == 0
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+    async with _factory()() as session:
+        await session.execute(
+            update(UserProfile)
+            .where(UserProfile.user_id == s.participant.user_id)
+            .values(display_name="  Dom  ")
+        )
+        await session.commit()
+    profiled = await _resolve(auth_client, s.agent, s.campaign_id, _manual(s.issued))
+    assert profiled.json()["participant"]["display_name"] == "Dom"
+
+
+async def test_resolve_reports_registration_and_presence_states(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory, registered=False)
+    none = (await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))).json()
+    assert (none["registration_status"], none["eligible"], none["reason_code"]) == (
+        "none",
+        False,
+        "PRESENCE_NOT_REGISTERED",
+    )
+    await _register(s.campaign_id, s.participant.user_id, status="cancelled")
+    cancelled = (await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))).json()
+    assert (cancelled["registration_status"], cancelled["reason_code"]) == (
+        "cancelled",
+        "PRESENCE_REGISTRATION_CANCELLED",
+    )
+    async with _factory()() as session:
+        await session.execute(
+            update(PresenceRegistration)
+            .where(PresenceRegistration.campaign_id == s.campaign_id)
+            .values(status="confirmed")
+        )
+        await session.commit()
+    assert (await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))).status_code == 201
+    present = (await _resolve(auth_client, s.agent, s.campaign_id, _manual(s.issued))).json()
+    assert (present["presence_status"], present["eligible"], present["reason_code"]) == (
+        "already_present",
+        False,
+        None,
+    )
+
+
+# ------------------------------------------------------ local safe parser (C5)
+
+
+_MALFORMED_BODIES: list[bytes] = [
+    json.dumps(
+        {
+            "client_operation_id": str(uuid.uuid4()),
+            "credential": {"type": "qr", "value": _MARKER * 10},
+        }
+    ).encode(),
+    json.dumps(
+        {
+            "client_operation_id": str(uuid.uuid4()),
+            "credential": {"type": "qr", "value": {"x": _MARKER}},
+        }
+    ).encode(),
+    json.dumps(
+        {"client_operation_id": str(uuid.uuid4()), "credential": {"type": "qr", "value": [_MARKER]}}
+    ).encode(),
+    json.dumps(
+        {"client_operation_id": str(uuid.uuid4()), "credential": {"type": "qr", "value": 4242}}
+    ).encode(),
+    json.dumps({"client_operation_id": str(uuid.uuid4()), "credential": _MARKER}).encode(),
+    json.dumps({"credential": {"type": "qr", "value": _MARKER}, "extra": _MARKER}).encode(),
+    json.dumps([_MARKER]).encode(),
+    json.dumps(
+        {"client_operation_id": _MARKER, "credential": {"type": "qr", "value": "a"}}
+    ).encode(),
+    f'{{"credential": {{"type": "qr", "value": "{_MARKER}"'.encode(),
+    f"{{'credential': '{_MARKER}'}}".encode(),
+    (_MARKER * 200).encode(),
+]
+
+
+@pytest.mark.parametrize("raw", _MALFORMED_BODIES)
+@pytest.mark.parametrize("route", ["resolve", "confirmations"])
+async def test_malformed_bodies_give_a_fixed_422_without_echo(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    raw: bytes,
+    route: str,
+) -> None:
+    for name, candidate in list(logging.root.manager.loggerDict.items()):
+        if (name == "app" or name.startswith("app.")) and isinstance(candidate, logging.Logger):
+            monkeypatch.setattr(candidate, "disabled", False)
+    caplog.set_level(logging.DEBUG)
+    campaign_id = await _campaign()
+    agent = await rbac_user_factory()
+    await _assign(campaign_id, agent.user_id)
+
+    response = await auth_client.post(
+        f"{BASE}/{campaign_id}/{route}",
+        content=raw,
+        headers={**auth_header(agent.access_token), "content-type": "application/json"},
+    )
+
+    assert response.status_code == 422
+    assert response.json() == _INVALID_BODY
+    assert _MARKER not in response.text
+    assert _MARKER not in caplog.text
+    assert await _all_operation_count() == 0
+
+
+async def test_oversized_body_is_refused_before_reading(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    campaign_id = await _campaign()
+    agent = await rbac_user_factory()
+    await _assign(campaign_id, agent.user_id)
+    raw = b'{"credential": {"type": "qr", "value": "a"}}' + b" " * PRESENCE_AGENT_BODY_MAX_BYTES
+    response = await auth_client.post(
+        f"{BASE}/{campaign_id}/resolve",
+        content=raw,
+        headers={**auth_header(agent.access_token), "content-type": "application/json"},
+    )
+    assert (response.status_code, response.json()) == (422, _INVALID_BODY)
+
+
+async def test_openapi_documents_bodies_without_automatic_validation(
+    auth_client: AsyncClient,
+) -> None:
+    paths = (await auth_client.get("/openapi.json")).json()["paths"]
+    for suffix in ("resolve", "confirmations"):
+        operation = paths[f"{BASE}/{{campaign_id}}/{suffix}"]["post"]
+        schema = operation["requestBody"]["content"]["application/json"]["schema"]
+        assert schema["additionalProperties"] is False
+        assert "credential" in schema["properties"]
+    for route in presence_agent.router.routes:
+        # No Pydantic body: FastAPI never validates (nor echoes) an agent request body.
+        assert getattr(route, "body_field", None) is None, getattr(route, "path", route)
+
+
+# ------------------------------------------------------------ rate limiting (E11)
+
+
+async def test_agent_limit_is_shared_by_resolve_confirm_and_operation_reads(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRESENCE_AGENT_LIMIT_PER_HOUR", "2")
+    get_settings.cache_clear()
+    s = await _scenario(auth_client, rbac_user_factory)
+    assert (await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))).status_code == 200
+    key = uuid.uuid4()
+    assert (
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    ).status_code == 201
+    limited = await auth_client.get(
+        f"{BASE}/{s.campaign_id}/operations/{key}", headers=auth_header(s.agent.access_token)
+    )
+    assert (limited.status_code, limited.json()["code"]) == (429, "RATE_LIMITED")
+    again = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert again.status_code == 429
+    assert len(await _operations(s.campaign_id)) == 1
+
+
+async def test_manual_credentials_have_their_own_limit(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PRESENCE_MANUAL_CREDENTIAL_LIMIT_PER_10_MIN", "1")
+    get_settings.cache_clear()
+    s = await _scenario(auth_client, rbac_user_factory)
+    assert (
+        await _resolve(auth_client, s.agent, s.campaign_id, _manual(s.issued))
+    ).status_code == 200
+    limited = await _confirm(auth_client, s.agent, s.campaign_id, _manual(s.issued))
+    assert (limited.status_code, limited.json()["code"]) == (429, "RATE_LIMITED")
+    assert await _all_operation_count() == 0
+    assert (await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))).status_code == 201
+
+
+async def test_redis_failure_is_fail_closed_without_any_write(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+
+    async def _broken(*_args: object, **_kwargs: object) -> int:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(rate_limit, "_incr_with_ttl", _broken)
+    response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert (response.status_code, response.json()["code"]) == (
+        503,
+        "RATE_LIMIT_BACKEND_UNAVAILABLE",
+    )
+    assert await _all_operation_count() == 0
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
+# ---------------------------------------------------------- atomicity and clock
+
+
+async def test_failure_after_the_presence_insert_leaves_nothing(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+
+    async def _failing(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("simulated database failure")
+
+    monkeypatch.setattr(PresenceValidationRepository, "insert_operation", _failing)
+    with pytest.raises(RuntimeError, match="simulated database failure"):
+        await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert await _presences(s.campaign_id) == []
+    assert await _all_operation_count() == 0
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
+async def test_writes_use_the_wall_clock_after_lock_waits(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """With ``now()`` the rows would carry the transaction start, before the wait (D4)."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as blocker:
+        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await asyncio.sleep(2)
+        released_at: datetime = (
+            await blocker.execute(text("SELECT clock_timestamp()"))
+        ).scalar_one()
+        await blocker.commit()
+    response = await task
+    assert response.status_code == 201, response.text
+    (presence,) = await _presences(s.campaign_id)
+    (operation,) = await _operations(s.campaign_id)
+    (row,) = await _session_rows(s.passport_id)
+    assert row.consumed_at is not None
+    for value in (presence.validated_at, operation.created_at):
+        assert value >= released_at
+
+
+async def test_session_expiring_during_the_passport_wait_is_expired(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """E2: states are re-evaluated on ``clock_timestamp()`` once the Passport is locked."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _shift_expiry(s.passport_id, 1.5)
+    async with _factory()() as blocker:
+        await blocker.execute(
+            select(Passport.id).where(Passport.id == s.passport_id).with_for_update()
+        )
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await asyncio.sleep(2.5)
+        await blocker.commit()
+    _assert_rejected(await task, "PRESENCE_CREDENTIAL_EXPIRED", 410)
+    assert await _presences(s.campaign_id) == []
+
+
+# ------------------------------------------------------------ lock order (E1)
+
+
+async def test_purge_during_the_passport_wait_gives_invalid_without_deadlock(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """The 01B purge (Passport lock, then DELETE of sessions) never waits for 01C."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as issuer:
+        await issuer.execute(
+            select(Passport.id).where(Passport.id == s.passport_id).with_for_update()
+        )
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        # Would block on the confirmation if it had locked the session first (deadlock).
+        await asyncio.wait_for(
+            issuer.execute(
+                delete(PresenceSession).where(PresenceSession.passport_id == s.passport_id)
+            ),
+            timeout=5,
+        )
+        await issuer.commit()
+    _assert_rejected(await task, "PRESENCE_CREDENTIAL_INVALID", 422)
+
+
+async def test_two_agents_and_two_sessions_give_exactly_one_presence(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    s = await _scenario(auth_client, rbac_user_factory)
+    second_agent = await rbac_user_factory()
+    await _assign(s.campaign_id, second_agent.user_id)
+    other_session = await _issue(auth_client, s.participant)
+    responses = await asyncio.gather(
+        _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)),
+        _confirm(auth_client, second_agent, s.campaign_id, _qr(other_session)),
+    )
+    assert sorted(r.status_code for r in responses) == [200, 201]
+    assert len(await _presences(s.campaign_id)) == 1
+    assert sorted(o.result for o in await _operations(s.campaign_id)) == [
+        "already_processed",
+        "posted",
+    ]
+    assert sum(r.consumed_at is not None for r in await _session_rows(s.passport_id)) == 1
+
+
+async def test_suspension_committed_first_is_seen_by_a_waiting_confirmation(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Lock order 1: the suspension holds the Passport; the confirmation waits, then sees it."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as suspender:
+        await suspender.execute(
+            update(Passport).where(Passport.id == s.passport_id).values(status="suspended")
+        )
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await suspender.commit()
+    _assert_rejected(await task, "PASSPORT_NOT_ACTIVE", 403)
+    assert await _presences(s.campaign_id) == []
+
+
+async def test_confirmation_holding_the_passport_completes_before_a_suspension(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Lock order 2: the confirmation holds the Passport; the suspension waits for it."""
+    s = await _scenario(auth_client, rbac_user_factory)
+
+    async def _suspend() -> None:
+        async with _factory()() as suspender:
+            await suspender.execute(
+                update(Passport).where(Passport.id == s.passport_id).values(status="suspended")
+            )
+            await suspender.commit()
+
+    async with _factory()() as blocker:
+        # The confirmation takes the Passport lock, then blocks on the presence insert.
+        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        suspension = asyncio.create_task(_suspend())
+        await _wait_for_lock_waiters(2)
+        assert not suspension.done()
+        await blocker.commit()
+    response = await confirmation
+    await suspension
+    assert response.status_code == 201, response.text
+    assert len(await _presences(s.campaign_id)) == 1
+
+
+_STAFF_CHANGES = {
+    "assignment_revoked": (
+        "UPDATE presence_agent_assignments SET status = 'revoked' WHERE campaign_id = :c",
+        403,
+        "PRESENCE_AGENT_NOT_ASSIGNED",
+    ),
+    "campaign_closed": (
+        "UPDATE presence_campaigns SET status = 'closed' WHERE id = :c",
+        409,
+        "PRESENCE_CAMPAIGN_NOT_OPEN",
+    ),
+    "registration_cancelled": (
+        "UPDATE presence_registrations SET status = 'cancelled' WHERE campaign_id = :c",
+        409,
+        "PRESENCE_REGISTRATION_CANCELLED",
+    ),
+}
+
+
+@pytest.mark.parametrize("change", sorted(_STAFF_CHANGES))
+async def test_staff_change_committed_first_is_seen_by_a_waiting_confirmation(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, change: str
+) -> None:
+    """Lock order 1 for assignment, campaign and registration (FOR SHARE re-evaluation)."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    statement, status, code = _STAFF_CHANGES[change]
+    async with _factory()() as staff:
+        await staff.execute(text(statement), {"c": s.campaign_id})
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await staff.commit()
+    response = await task
+    assert (response.status_code, response.json()["code"]) == (status, code)
+    assert await _presences(s.campaign_id) == []
+    stored = [o.reason_code for o in await _operations(s.campaign_id)]
+    # The assignment refusal happens before authorization succeeds: never stored (E3).
+    assert stored == ([] if change == "assignment_revoked" else [code])
+
+
+@pytest.mark.parametrize("change", sorted(_STAFF_CHANGES))
+async def test_confirmation_holding_its_locks_completes_before_a_staff_change(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, change: str
+) -> None:
+    """Lock order 2: the staff change waits for the confirmation's FOR SHARE locks."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    statement, _status, _code = _STAFF_CHANGES[change]
+
+    async def _change() -> None:
+        async with _factory()() as staff:
+            await staff.execute(text(statement), {"c": s.campaign_id})
+            await staff.commit()
+
+    async with _factory()() as blocker:
+        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        staff_change = asyncio.create_task(_change())
+        await _wait_for_lock_waiters(2)
+        assert not staff_change.done()
+        await blocker.commit()
+    response = await confirmation
+    await staff_change
+    assert response.status_code == 201, response.text
+    assert len(await _presences(s.campaign_id)) == 1
+
+
+# --------------------------------------------------------------------- secrets
+
+
+async def test_no_credential_digest_or_fingerprint_in_logs_responses_or_rows(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, candidate in list(logging.root.manager.loggerDict.items()):
+        if (name == "app" or name.startswith("app.")) and isinstance(candidate, logging.Logger):
+            monkeypatch.setattr(candidate, "disabled", False)
+    caplog.set_level(logging.DEBUG)
+    s = await _scenario(auth_client, rbac_user_factory, registered=False)
+    key = uuid.uuid4()
+    texts = [
+        (await _resolve(auth_client, s.agent, s.campaign_id, _qr(s.issued))).text,
+        (await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)).text,
+        (await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)).text,
+        (await _confirm(auth_client, s.agent, s.campaign_id, _manual(s.issued), key)).text,
+    ]
+    await _register(s.campaign_id, s.participant.user_id)
+    texts.append((await _confirm(auth_client, s.agent, s.campaign_id, _manual(s.issued))).text)
+    texts.append(
+        (
+            await auth_client.get(
+                f"{BASE}/{s.campaign_id}/operations/{key}",
+                headers=auth_header(s.agent.access_token),
+            )
+        ).text
+    )
+
+    operations = await _operations(s.campaign_id)
+    assert [o.result for o in operations] == ["rejected", "posted"]
+    fingerprints = [o.request_fingerprint for o in operations]
+    stored = " ".join(str(v) for o in operations for v in o.__dict__.values())
+    assert "presence_confirmation" in caplog.text and "presence_resolve" in caplog.text
+    for secret in _secrets_of(s.issued) + fingerprints:
+        assert secret not in caplog.text
+        for body in texts:
+            assert secret not in body
+    for secret in _secrets_of(s.issued):
+        assert secret not in stored
+
+
+# --------------------------------------------------------------------- isolation
+
+
+async def test_lot_modules_import_no_reward_domain() -> None:
+    """Static check: the 01C modules cannot trigger Yunimoney, stamps, rewards, etc."""
+    forbidden = ("yuni", "reward", "reputation", "challenge", "stamp", "redemption", "scan")
+    modules = (
+        "app/core/presence_request.py",
+        "app/core/presence_rules.py",
+        "app/repositories/presence_validation_repository.py",
+        "app/services/presence_validation_service.py",
+        "app/schemas/presence_agent.py",
+        "app/api/v1/presence_agent.py",
+    )
+    for relative in modules:
+        tree = ast.parse((BACKEND_ROOT / relative).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                names = [node.module, *(f"{node.module}.{a.name}" for a in node.names)]
+            for name in names:
+                assert not any(word in name.lower() for word in forbidden), (relative, name)
