@@ -214,7 +214,7 @@ Le jeton et le code **ne sont jamais stockés en clair** ; ils ne sont renvoyés
 |---|---|---|
 | Émettre une session | participant authentifié | Passport `active`, utilisateur actif |
 | Lister ses campagnes | agent | affectations `active` |
-| Résoudre / confirmer / relire une opération | agent | affectation `active` **vérifiée avant** la recherche de l'identifiant ; refus `403 PRESENCE_AGENT_NOT_ASSIGNED` |
+| Résoudre / confirmer / relire une opération | agent | affectation `active` **vérifiée avant** la recherche de l'identifiant ; refus `403 PRESENCE_AGENT_NOT_ASSIGNED`, identique pour une campagne inconnue (E7 de 01C), sans lecture de l'identifiant ni écriture ; un agent révoqué ne relit plus ses opérations (E12) |
 | Auto-validation | — | `participant_user_id == agent_user_id` → `403 PRESENCE_SELF_VALIDATION_FORBIDDEN` (scan **et** code) |
 | Campagnes, inscriptions, affectations, `is_test` | staff (`moderation.manage` ou `system.admin`) | garde existante + audit `presence_admin_actions` |
 
@@ -257,28 +257,52 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 ## 7. Idempotence et concurrence
 
 - `client_operation_id` (UUID v4, généré par le client) **obligatoire** à la confirmation.
-- Empreinte : `SHA-256` canonique de `{campaign_id, source, credential_hmac}` — jamais de
-  secret brut.
+- Empreinte (amendement CTO E5 de 01C, 2026-11-28) : **HMAC versionné et séparé**,
+  `HMAC-SHA256(PRESENCE_TOKEN_PEPPER, "operation-fingerprint:v1:" + JSON canonique)`, le
+  JSON canonique contenant `action`, `campaign_id`, `source` et `credential_hmac`. Aucun
+  condensat permettant de rattacher une opération à une session sans le poivre n'est
+  stocké. Jamais de secret brut.
 - Même clé + même empreinte → **réponse rejouée** (même `operation_id`, même résultat,
-  `replayed: true`). Même clé + autre empreinte → `409 IDEMPOTENCY_KEY_REUSED`.
+  `replayed: true`), y compris pour un refus. Même clé + autre empreinte → `409
+  IDEMPOTENCY_KEY_REUSED`. Le client utilise donc une **nouvelle** `client_operation_id` à
+  chaque nouveau scan (E3 de 01C).
 - Unicité garantie par la base : `UNIQUE (campaign_id, participant_user_id)` sur
   `presence_records` et `UNIQUE (agent_user_id, client_operation_id)` sur
   `presence_operations`. Une `IntegrityError` déclenche une relecture dans une nouvelle
   transaction (`already_processed` ou rejeu), jamais une seconde écriture.
-- Ordre de la confirmation (une transaction) : drapeau → affectation → opération existante
-  → campagne et fenêtre → session par HMAC (`FOR UPDATE`) → auto-validation → Passport et
-  utilisateur actifs → inscription `confirmed` → présence existante (`already_processed`,
-  sans consommer) → session déjà consommée (`rejected`) → insertion présence + consommation
-  + opération `posted` → commit.
+- **Ordre des verrous (amendement CTO E1 de 01C, 2026-11-28)**, identique pour toute
+  confirmation : affectation (`FOR SHARE`) → campagne (`FOR SHARE`) → recherche de la
+  session par HMAC **sans verrou** (pour connaître le Passport) → **Passport `FOR UPDATE`**
+  → nouvelle lecture de la session par son identifiant (`FOR UPDATE`) → inscription (`FOR
+  SHARE`). **Aucune session n'est verrouillée avant le Passport** : c'est l'ordre de
+  l'émission 01B (Passport puis sessions), ce qui exclut l'interblocage avec la purge des
+  sessions expirées. Le verrou du Passport sérialise les confirmations d'un même
+  participant ; les contraintes uniques restent un filet de sécurité.
+- **Ordre des contrôles (amendement CTO E2 de 01C)**, dans une transaction : drapeau →
+  authentification et débit → affectation (`403` avant toute lecture de l'identifiant) →
+  opération existante (rejeu ou `409`) → statut de la campagne et fenêtre → session
+  introuvable (`INVALID`) → Passport verrouillé → session relue et **tous ses états
+  réévalués avec `clock_timestamp()`** (disparue : `INVALID`) → auto-validation →
+  expirée (`EXPIRED`) → Passport et compte actifs → inscription `confirmed` → présence
+  existante (`already_processed`, sans consommer) → session déjà consommée (`USED`) →
+  consommation + insertion présence + opération `posted` → commit. Une session expirée
+  encore présente renvoie `EXPIRED` ; si 01B l'a déjà purgée, `INVALID`. Le client traite
+  les deux par un nouveau scan.
 
 ## 8. Audit et rétention
 
 - Chaque validation (y compris `rejected` et `already_processed`) produit **une** ligne
   `presence_operations` : agent, campagne, participant (si résolu), résultat, motif,
   horodatage, identifiant d'opération, source. **Jamais** de QR, code, haché d'identifiant,
-  IP ni User-Agent (B9). Les refus antérieurs à l'autorisation (agent non affecté) ne sont
-  pas rattachables à une campagne autorisée : ils sont journalisés (sans secret) et
-  limités en débit, pas enregistrés en base.
+  IP ni User-Agent (B9). L'empreinte stockée est un HMAC poivré (§ 7) : elle ne permet
+  aucun rattachement à une session sans le poivre. Les refus antérieurs à l'autorisation
+  (agent non affecté) ne sont pas rattachables à une campagne autorisée : ils sont
+  journalisés (sans secret) et limités en débit, pas enregistrés en base.
+- **Refus persistés (amendement CTO E3 de 01C)** : campagne non ouverte, hors fenêtre,
+  identifiant inconnu, expiré ou déjà utilisé, auto-validation, Passport ou compte
+  inactif, non inscrit, inscription annulée → une ligne `rejected`. **Aucune ligne** pour :
+  authentification, affectation, débit, indisponibilité Redis, réutilisation incorrecte
+  d'une clé (`409 IDEMPOTENCY_KEY_REUSED`), identifiant ou corps mal formé.
 - Résolution : lecture seule, non auditée en base (journalisée sans secret).
 - Rétention (provisoire, B9) : 12 mois pour le pilote ; 30 jours pour les données
   `is_test`. **Purge automatisée : ticket de suivi obligatoire avant production.**
@@ -306,6 +330,8 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **E/R** abus ou erreur d'un membre du staff (amendement D1) | inscription, affectation, statut de campagne ou `is_test` modifiés à tort ou sans droit | autorisation staff stricte (`moderation.manage` ou `system.admin`, jamais anonyme ni utilisateur ordinaire, D4) ; **acteur enregistré** dans `presence_admin_actions` à chaque changement effectif, dans la même transaction. Risque résiduel : la table d'audit n'est pas protégée en base contre un rôle SQL privilégié (même niveau que les autres `*_admin_actions`) | anonyme 401, non-staff 403, `actor_user_id` présent dans l'audit, PUT sans changement → aucun audit |
 | **T** `is_test` sans effet dans les anciens flux (amendement D1) | compte `is_test` utilisant `YNCP1`, tampons ou remise avant le ticket de suivi | **aucun branchement aux récompenses dans 01A** ; risque **résiduel documenté** ; exclusion dans les flux existants = **suivi obligatoire avant pilote réel** | — (hors 01A, ticket § 5) |
 | **D/T** fenêtre de compatibilité pendant la migration (amendement D1) | `alembic upgrade` exécuté pendant que l'ancienne version sert | ancienne et nouvelle versions compatibles : `users.is_test` garde `DEFAULT false` (l'ancienne version l'ignore) ; `is_system_account` et `force_password_reset` toujours fournis par l'ORM (`default=False`, déjà le cas à `ea1edf11`, aucun INSERT SQL brut sur `users`) ; **aucune réécriture de lignes** ; `0068` convergente et idempotente ; exécution Preview **surveillée** (§ 11) | migration 0066→0067→0068 + downgrade, scénario historique, compilation des INSERT ORM, parité modèle / schéma migré |
+| **I** écho d'un identifiant dans une erreur 422 (C5 de 01C) | valeur rejetée recopiée par la validation automatique (FastAPI 0.136.1 renvoie l'entrée rejetée, vérifié le 2026-11-28) | routes agent **sans corps Pydantic** : **parseur local sécurisé** (lecture bornée du corps, décodage JSON et validation contrôlés dans le domaine présence), réponse contrôlée `422 PRESENCE_CREDENTIAL_INVALID` sans aucun fragment de la requête ; aucune modification globale de FastAPI ; l'OpenAPI décrit le schéma séparément | chaîne trop longue, objet, liste, nombre, enveloppe incorrecte, JSON malformé contenant un marqueur secret : 422 sans écho, rien dans les journaux, aucune écriture |
+| **D** interblocage confirmation / purge 01B (C1 de 01C) | session verrouillée avant le Passport pendant qu'une émission tient le Passport et purge cette session | ordre unique des verrous (§ 7, E1) : aucune session verrouillée avant le Passport | purge pendant une confirmation en attente → `INVALID`, sans interblocage |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -368,3 +394,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-27 | GO BUILD formel (CTO, Architecture Authority) : statut **APPROVED** avec les amendements D1 à D7. Ajout au § 9 de la limite D7 (`422 json_invalid` avant authentification pour un JSON syntaxiquement malformé, acceptée sans contournement global de FastAPI). Base de la branche 01A : `7f11d6bf` (D5). Aucun GO MERGE ni GO DEPLOY. |
 | 2026-11-27 | Amendements CTO D1 à D4 du lot 01B. D1 : au plus 3 sessions vivantes par Passport, contrôle sous verrou, `429 PRESENCE_SESSION_LIMIT_REACHED` avec `Retry-After` (§ 4, § 9). D2 : `REDIS_URL` obligatoire si le drapeau est actif, `503` si Redis est indisponible (§ 9, § 10). D3 : limite par IP de 600 / h, secondaire uniquement, et ticket `PROXY-TRUSTED-CLIENT-IP-01` (§ 9). D4 : horloge `clock_timestamp()` (§ 6). Correction de la probabilité de collision du code, `N / 2⁴⁰` (§ 6). Statut **inchangé** : `APPROVED`. |
 | 2026-11-27 | Correction P3-1 de la revue 01B (option A du CTO) : domaine `presence-ip:` pour la clé de comptage par IP et exigences sur `RATE_LIMIT_KEY_PEPPER` quand le drapeau est actif (§ 10). Statut **inchangé** : `APPROVED`. |
+| 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C : ordre unique des verrous et des contrôles, réévaluation de la session sous `clock_timestamp()` après le verrou du Passport (§ 7) ; empreinte HMAC versionnée `operation-fingerprint:v1:` (§ 7, § 8) ; refus persistés ou non (§ 8) ; parseur local sans écho et interblocage exclu (§ 9). Statut **inchangé** : `APPROVED`. |

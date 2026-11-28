@@ -178,9 +178,34 @@ Précisions (amendements CTO D1 à D4 de 01B, 2026-11-27) :
 
 ### Agent
 
+Règles communes aux routes agent (arbitrages CTO E1 à E12 et règle C5 de 01C,
+2026-11-28) :
+
+- **Corps lu par un parseur local sécurisé** (C5), jamais par la validation automatique :
+  lecture bornée, décodage JSON et validation dans le domaine présence. Tout corps mal
+  formé (JSON invalide, enveloppe incorrecte, clé inconnue ou manquante, mauvais type,
+  valeur trop longue, `client_operation_id` qui n'est pas un UUID v4) → `422
+  PRESENCE_CREDENTIAL_INVALID`, **sans aucun fragment de la requête** dans la réponse ou
+  les journaux, et sans opération enregistrée.
+- Campagne inconnue ou agent non affecté (ou révoqué) → même `403
+  PRESENCE_AGENT_NOT_ASSIGNED`, sans lecture de l'identifiant ni écriture (E7, E12).
+- Compte participant indisponible ou Passport non actif → `PASSPORT_NOT_ACTIVE` (E8).
+- Format d'erreur Yunicity conservé (E4) : `{ "detail", "code", "errors", … }` ; les
+  métadonnées `operation_id` et `replayed` sont ajoutées au même niveau pour un refus
+  métier de confirmation enregistré.
+- Débit (E11) : 600 / h par agent, partagés entre `resolve`, `confirmations` et la
+  relecture d'opération ; 30 / 10 min par agent pour les identifiants manuels (`resolve`
+  et `confirmations`). Valeurs configurables (`PRESENCE_AGENT_LIMIT_PER_HOUR`,
+  `PRESENCE_MANUAL_CREDENTIAL_LIMIT_PER_10_MIN`), avec défauts : aucune nouvelle variable
+  obligatoire. Redis indisponible → `503`, aucune écriture.
+- Réponses : `Cache-Control: no-store` et `Pragma: no-cache`.
+
 #### `GET /presence/campaigns/assigned`
 
 `[{ "id", "title", "city", "status", "presence_opens_at", "presence_closes_at", "is_test" }]`
+
+Affectations `active` uniquement ; campagnes `archived` exclues ; campagnes `closed`
+visibles comme historique (E9). Tri par `presence_opens_at`.
 
 #### `POST /presence/campaigns/{campaign_id}/resolve`
 
@@ -198,19 +223,46 @@ Réponse 200 (notation : `a | b` = une des valeurs) :
 }
 ```
 
+Données affichées (E6) : `display_name` = nom d'affichage du profil s'il est non vide,
+sinon **premier mot** normalisé de `full_name` (jamais le nom complet), sinon `null` ;
+`initial` = première lettre du **dernier mot** de `full_name`, uniquement s'il compte au
+moins deux mots, sinon `null` ; `passport_masked` = `•••• ` suivi des **quatre derniers**
+caractères du numéro de Passport, `null` si le numéro en compte moins de quatre.
+
+Lecture seule, sans verrou ni audit en base. Mêmes contrôles et même ordre que la
+confirmation. Refus **sans aperçu** (erreur) : campagne non ouverte (`409`), hors fenêtre
+(`409`), identifiant inconnu (`422`), expiré (`410`), auto-validation (`403`), Passport ou
+compte inactif (`403`), identifiant déjà consommé sans présence dans cette campagne
+(`409`). Réponse **200 avec aperçu** : inscription absente (`eligible: false`,
+`reason_code: PRESENCE_NOT_REGISTERED`), annulée (`eligible: false`, `reason_code:
+PRESENCE_REGISTRATION_CANCELLED`), présence déjà enregistrée (`presence_status:
+already_present`, `eligible: false`, `reason_code: null`), ou éligible.
+
 #### `POST /presence/campaigns/{campaign_id}/confirmations`
 
 Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "manual", "value": "…" } }`
 
 - 201 : `{ "operation_id", "result": "posted", "presence_id", "validated_at", "replayed": false }`
 - 200 : `{ "operation_id", "result": "already_processed", "presence_id", "validated_at", "replayed": false }`
-- 4xx : `{ "code", "message", "operation_id" }` (refus métier enregistré)
-- Rejeu (même clé, même charge) : statut et corps d'origine, `replayed: true`.
+- 4xx (refus métier enregistré, E3 et E4) : `{ "detail", "code", "errors", "operation_id",
+  "replayed": false }`.
+- Rejeu (même clé, même charge) : statut et corps d'origine, `replayed: true`, y compris
+  pour un refus. **Chaque nouveau scan utilise une nouvelle `client_operation_id`** (E3).
+- Une session expirée encore présente renvoie `410 PRESENCE_CREDENTIAL_EXPIRED` ; déjà
+  purgée par l'émission 01B, `422 PRESENCE_CREDENTIAL_INVALID`. Le client traite les deux
+  par un nouveau scan (E2).
+- `is_test` : aucun blocage dans 01C entre participant et campagne ; suivi obligatoire
+  avant le pilote réel (E10).
 
 #### `GET /presence/campaigns/{campaign_id}/operations/{client_operation_id}`
 
 200 `{ "operation_id", "result", "reason_code", "presence_id", "recorded_at" }` ou 404
-`PRESENCE_OPERATION_NOT_FOUND`. Restreint à l'agent auteur de l'opération.
+`PRESENCE_OPERATION_NOT_FOUND`. Restreint à l'agent auteur de l'opération, dont
+l'affectation doit être `active` (E12) : la clé d'un autre agent répond 404.
+
+**Consommateur mobile (E4, E12)** : ce contrat (format d'erreur, nouvelle clé par scan,
+`EXPIRED` ou `INVALID` → nouveau scan, état `uncertain` relevé par cette route, agent
+révoqué sans relecture) est à reporter dans `YUNIMOBILE-0015C`.
 
 ### Staff (`moderation.manage` ou `system.admin`)
 
@@ -332,6 +384,7 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-27 | GO BUILD formel (CTO, Product Authority et Architecture Authority) : statut **APPROVED**, phase **BUILD** ; six gates § 13 approuvées individuellement et cochées, preuves et réserves consignées ; `PRESENCE_CAMPAIGN_NOT_FOUND` (404) approuvé dans le contrat. Ni fusion ni déploiement Preview autorisés. |
 | 2026-11-27 | Amendements CTO D1 à D4 du lot 01B (§ 3, § 6, § 7) : plafond de 3 sessions vivantes et `429 PRESENCE_SESSION_LIMIT_REACHED` avec `Retry-After` ; `REDIS_URL` obligatoire si le drapeau est actif ; limite par IP de 600 / h, secondaire uniquement ; horloge `clock_timestamp()`. Codes documentés : `PASSPORT_NOT_FOUND`, `RATE_LIMIT_BACKEND_UNAVAILABLE` (existants) et `PRESENCE_SESSION_UNAVAILABLE`. Statut et phase **inchangés**. |
 | 2026-11-27 | Corrections de la revue 01B (option A du CTO). P3-1 : domaine `presence-ip:` pour la clé IP et exigences sur `RATE_LIMIT_KEY_PEPPER` (§ 7). P3-2 : codes `403 ACCOUNT_SUSPENDED` et `403 ACCOUNT_PENDING_DELETION` documentés (§ 6). Statut et phase **inchangés**. |
+| 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C (§ 6) : parseur local sans écho, format d'erreur Yunicity avec `operation_id` et `replayed`, nouvelle clé par scan, `EXPIRED` / `INVALID`, données affichées par `resolve`, liste `assigned`, débits agent, `is_test` sans blocage, contrat à reporter dans `YUNIMOBILE-0015C`. Statut et phase **inchangés**. |
 
 # 13. BMAD
 

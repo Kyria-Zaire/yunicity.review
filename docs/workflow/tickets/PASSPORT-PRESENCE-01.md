@@ -1,8 +1,8 @@
 # PASSPORT-PRESENCE-01 — Validation de présence par un agent affecté (contrat backend)
 
 > **Statut : En cours — lots 01A (`dcf30975`) et 01B (`31aae36e`) fusionnés et déployés
-> sur la Preview, drapeau désactivé ; lot 01C non démarré (cadrage à venir). Aucune
-> activation du drapeau ni des routes sans nouvelle autorisation.**
+> sur la Preview, drapeau désactivé ; lot 01C en cours en local (GO du 2026-11-28, ni
+> push ni PR). Aucune activation du drapeau ni des routes sans nouvelle autorisation.**
 > Ouvert le 2026-11-26 sur
 > décision CTO (GO 0015B). ⛔ **ZONE ROUGE** (jetons porteurs, autorisations, PII,
 > migration). Aucune migration distante, aucun déploiement, aucune activation Preview
@@ -180,6 +180,17 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
     ligne partielle ;
   - suspension concurrente du Passport testée dans les deux ordres de verrouillage ;
   - aucun secret, code manuel ni QR en clair dans les logs, Redis, erreurs ou colonnes.
+- [ ] 01C (arbitrages CTO E1 à E12 et règle C5, 2026-11-28) :
+  - ordre unique des verrous (affectation → campagne → recherche sans verrou → Passport
+    `FOR UPDATE` → session relue `FOR UPDATE` → inscription), aucune session verrouillée
+    avant le Passport ; états de la session réévalués avec `clock_timestamp()` ;
+  - refus métier persistés en `rejected` ; aucune opération pour authentification,
+    affectation, débit, Redis indisponible, clé réutilisée ou corps mal formé ;
+  - empreinte HMAC `operation-fingerprint:v1:` ; aucun condensat rattachable sans poivre ;
+  - parseur local sécurisé : `422 PRESENCE_CREDENTIAL_INVALID` sans écho (chaîne trop
+    longue, objet, liste, nombre, enveloppe incorrecte, JSON malformé avec marqueur) ;
+  - `resolve` minimisé (E6) ; liste `assigned` sans campagnes archivées (E9) ; débits
+    agent et manuel configurables (E11) ; aucune migration.
 
 ## 5. Hors périmètre
 
@@ -216,6 +227,8 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | PR #207 ouverte en brouillon vers `feat/c3-videos-refonte-final` (5 commits, 19 fichiers, aucune migration). Le CTO approuve la revue finale technique et la revue sécurité humaine de 01B sur `4d0a6004`, sans P0, P1 ni P2 ; aucun GO MERGE à ce stade. |
 | 2026-11-28 | GO MERGE et GO DEPLOY Preview pour 01B. Contrôles juste avant la fusion : tête `4d0a6004e7dbf2b952bbc29655c48e2288fc7f4b`, base `dcf309753435ad57193e4ddb1a8914fe0ef2e9b1`, `MERGEABLE` / `CLEAN`. La PR #207 est fusionnée à 03:12:13Z par le merge commit `31aae36ebabb3ad367e1310b4a51876e92f7390c` (fusion verrouillée sur la tête attendue, branche conservée). Ses parents sont `dcf30975` et `4d0a6004`, et son arbre est identique à celui de `4d0a6004`. Preuves après déploiement : voir ci-dessous. |
 | 2026-11-28 | Branche documentaire `docs/passport-presence-01b-closure` créée depuis `31aae36e` : consignation des preuves de 01B et correction du P3 documentaire du § 3 (nom de branche réel `feature/passport-presence-01b`). Lot 01C non démarré. |
+| 2026-11-28 | GO MERGE de la PR documentaire #208 : merge commit `21717d6240b361139c30160d38106a613a6c8d98`, redéploiement Preview conforme (aucune migration, routes présence 404, configuration inchangée). Nettoyage local autorisé effectué. |
+| 2026-11-28 | Cadrage 01C présenté (audit en lecture seule, écarts C1 à C5). Arbitrages CTO E1 à E12 et règle C5 (texte ci-dessous). GO 01C **en local** : branche `feature/passport-presence-01c-validation` depuis `21717d62`. Amendements ADR (§ 5, § 7, § 8, § 9) et PRD (§ 6). Ni push, ni PR, ni fusion, ni déploiement, ni activation sans nouveau GO. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -269,6 +282,48 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 - **Journaux** : aucune ligne `ERROR`, `WARNING`, `CRITICAL` ni `Traceback` après le
   démarrage (`Application startup complete`). Le worker et la tâche cron s'exécutent sans
   échec (`j_failed=0`).
+
+### Arbitrages CTO du lot 01C (2026-11-28) — mot pour mot
+
+« Le cadrage est solide. Je valide l’architecture générale, avec deux ajustements
+importants sur l’expiration et la protection des réponses 422. »
+
+| Décision | Arbitrage |
+|---|---|
+| **E1** | **Validée.** Ordre unique : affectation → campagne → recherche sans verrou → Passport `FOR UPDATE` → nouvelle lecture de session `FOR UPDATE` → inscription. Aucune session ne doit être verrouillée avant le Passport. |
+| **E2** | **Validée avec précision.** Après le verrou Passport, la session doit être relue et tous ses états réévalués avec `clock_timestamp()`. Une session expirée encore présente renvoie `EXPIRED`; si 01B l’a déjà purgée, elle renvoie `INVALID`. Le mobile traite les deux par un nouveau scan. |
+| **E3** | **Validée.** Les refus métier listés sont persistés en `rejected`. Authentification, affectation, débit, indisponibilité Redis, réutilisation incorrecte d’une clé et identifiant mal formé ne créent aucune opération. Chaque nouveau scan utilise un nouveau `client_operation_id`. |
+| **E4** | **Validée.** Conserver le format Yunicity `{detail, code, errors, metadata}` avec `operation_id` et `replayed` dans `metadata`. Amender le PRD et signaler ce contrat à YUNIMOBILE-0015C. |
+| **E5** | **Validée avec durcissement.** Utiliser un HMAC versionné et séparé, par exemple `operation-fingerprint:v1:` sur le JSON canonique contenant `action`, `campaign_id`, `source` et `credential_hmac`. Aucun condensat permettant un rattachement sans le poivre ne doit être stocké. |
+| **E6** | **Validée.** `display_name` public non vide, sinon premier mot normalisé de `full_name`; initiale du dernier mot uniquement s’il existe au moins deux mots; jamais le nom complet. `passport_masked` expose uniquement les quatre derniers caractères; si le numéro fait moins de quatre caractères, renvoyer `null`. |
+| **E7** | **Validée.** Campagne inconnue ou agent non affecté : même 403 `PRESENCE_AGENT_NOT_ASSIGNED`, sans lecture de l’identifiant ni écriture. |
+| **E8** | **Validée.** Compte participant indisponible ou Passport non actif : `PASSPORT_NOT_ACTIVE`. |
+| **E9** | **Validée.** Affectations actives, campagnes archivées exclues. Les campagnes fermées peuvent rester visibles comme historique. |
+| **E10** | **Validée pour 01C.** Aucun blocage selon `is_test`, mais le suivi devient obligatoire avant le pilote réel. |
+| **E11** | **Validée pour le pilote.** 600/h par agent, partagés entre `resolve`, `confirm` et lecture d’opération; 30/10 min pour les identifiants manuels. Valeurs configurables avec défauts, aucune nouvelle variable obligatoire. |
+| **E12** | **Validée.** Un agent révoqué ne peut plus relire ses opérations. Le contrat mobile doit gérer l’état `uncertain`. |
+
+Règle obligatoire pour C5, mot pour mot :
+
+« Le simple champ Pydantic `str` sans `max_length` ne suffit pas : Pydantic peut encore
+recopier une valeur rejetée lorsqu’elle a un mauvais type.
+
+La route doit utiliser un **parseur local sécurisé**, sans modifier globalement FastAPI :
+
+- lecture bornée du corps de la requête ;
+- décodage JSON et validation contrôlés dans le domaine présence ;
+- aucune erreur Pydantic brute renvoyée ;
+- aucun corps, jeton, code ou fragment de valeur dans les réponses, journaux ou traces ;
+- réponse contrôlée `422 PRESENCE_CREDENTIAL_INVALID`;
+- tests avec chaîne trop longue, objet, liste, nombre, enveloppe incorrecte et JSON
+  syntaxiquement malformé contenant un marqueur secret.
+
+L’OpenAPI peut décrire le schéma attendu séparément, mais ne doit pas réintroduire la
+validation automatique qui fait écho à la donnée. »
+
+« GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
+déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
+restent intacts. »
 
 ### Décisions CTO du 2026-11-28 (revues et fusion de 01B) — mot pour mot
 
