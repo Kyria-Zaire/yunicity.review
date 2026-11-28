@@ -1322,6 +1322,97 @@ async def test_consumption_itself_refuses_outside_the_window_or_after_expiry(
     assert (await _session_rows(s.passport_id))[0].consumed_at is None
 
 
+# ------------------------------------- account changes serialised (review P2)
+
+
+_ACCOUNT_CHANGES = {
+    "account_suspended": "UPDATE users SET is_active = false WHERE id = :u",
+    "deletion_requested": "UPDATE users SET deletion_requested_at = clock_timestamp() "
+    "WHERE id = :u",
+}
+
+
+@pytest.mark.parametrize("change", sorted(_ACCOUNT_CHANGES))
+async def test_account_change_committed_first_is_seen_by_a_waiting_confirmation(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, change: str
+) -> None:
+    """Order 1: the change holds the ``users`` row; the confirmation waits, then sees it."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    async with _factory()() as admin:
+        await admin.execute(text(_ACCOUNT_CHANGES[change]), {"u": s.participant.user_id})
+        task = asyncio.create_task(_confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued)))
+        await _wait_for_lock_waiters(1)
+        await admin.commit()
+    _assert_rejected(await task, "PASSPORT_NOT_ACTIVE", 403)
+    assert await _presences(s.campaign_id) == []
+    assert (await _session_rows(s.passport_id))[0].consumed_at is None
+
+
+@pytest.mark.parametrize("change", sorted(_ACCOUNT_CHANGES))
+async def test_confirmation_holding_the_user_completes_before_an_account_change(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, change: str
+) -> None:
+    """Order 2: the change waits for the confirmation's ``FOR SHARE`` on ``users``."""
+    s = await _scenario(auth_client, rbac_user_factory)
+
+    async def _change() -> None:
+        async with _factory()() as admin:
+            await admin.execute(text(_ACCOUNT_CHANGES[change]), {"u": s.participant.user_id})
+            await admin.commit()
+
+    async with _factory()() as blocker:
+        # The confirmation holds its locks, then blocks on the presence insert.
+        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        account_change = asyncio.create_task(_change())
+        await _wait_for_lock_waiters(2)
+        assert not account_change.done()
+        await blocker.commit()
+    response = await confirmation
+    await account_change
+    assert response.status_code == 201, response.text
+    assert len(await _presences(s.campaign_id)) == 1
+
+
+async def test_hard_deletion_of_the_participant_is_serialised_without_deadlock(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """``DELETE FROM users`` cascades users -> passports -> sessions. The confirmation
+    locks the user BEFORE the Passport, in the same order, so neither can deadlock."""
+    s = await _scenario(auth_client, rbac_user_factory)
+
+    async def _delete_participant() -> None:
+        async with _factory()() as admin:
+            await admin.execute(
+                text("DELETE FROM users WHERE id = :u"), {"u": s.participant.user_id}
+            )
+            await admin.commit()
+
+    async with _factory()() as blocker:
+        await blocker.execute(
+            select(Passport.id).where(Passport.id == s.passport_id).with_for_update()
+        )
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        deletion = asyncio.create_task(_delete_participant())
+        await _wait_for_lock_waiters(2)
+        await blocker.commit()
+    response = await asyncio.wait_for(confirmation, timeout=15)
+    await asyncio.wait_for(deletion, timeout=15)
+    assert response.status_code == 201, response.text
+    async with _factory()() as session:
+        assert await session.get(User, s.participant.user_id) is None
+    # The cascade removed the presence; the audit row stays, detached (SET NULL).
+    assert await _presences(s.campaign_id) == []
+    (operation,) = await _operations(s.campaign_id)
+    assert (operation.result, operation.participant_user_id) == ("posted", None)
+
+
 # ------------------------------------------------------------ lock order (E1)
 
 

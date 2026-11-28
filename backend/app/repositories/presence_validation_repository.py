@@ -4,11 +4,15 @@ Lock order, identical for every confirmation (CTO decision E1 of 01C, amended af
 review of e824f6bb):
 
     assignment (FOR SHARE) -> campaign (FOR SHARE) -> session lookup WITHOUT lock
-    -> Passport (FOR UPDATE) -> session re-read by id (FOR UPDATE) -> registration
-    (FOR SHARE)
+    -> participant user (FOR SHARE) -> Passport (FOR UPDATE) -> session re-read by id
+    (FOR UPDATE) -> registration (FOR SHARE)
 
 No session row is ever locked before its Passport, as in the 01B issuance (Passport, then
-sessions): this excludes a deadlock with the purge of expired sessions.
+sessions): this excludes a deadlock with the purge of expired sessions. The participant
+row is locked before the Passport, in the parent -> child order of the ``users`` cascade:
+a hard deletion (``users`` -> passports -> sessions) cannot deadlock with a confirmation,
+and a suspension or a deletion request (``UPDATE users``) is serialised with it. No other
+flow locks ``users`` and then a presence or Passport row (audit of 2026-11-28).
 
 Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is
 read by a separate statement *after the last lock* is granted (``clock_now``): an
@@ -313,19 +317,27 @@ class PresenceValidationRepository:
 
     # -------------------------------------------------------------- participant
 
-    async def participant_account(self, user_id: uuid.UUID) -> ParticipantAccount | None:
-        row = (
-            await self._session.execute(
-                select(
-                    User.is_active,
-                    User.deletion_requested_at,
-                    User.full_name,
-                    UserProfile.display_name,
-                )
-                .outerjoin(UserProfile, UserProfile.user_id == User.id)
-                .where(User.id == user_id)
+    async def participant_account(
+        self, user_id: uuid.UUID, *, lock: bool
+    ) -> ParticipantAccount | None:
+        """Account state; with ``lock``, ``FOR SHARE`` of the ``users`` row only.
+
+        The lock serialises the check with a suspension or a deletion request (both
+        ``UPDATE users``): neither can commit between this read and the presence.
+        """
+        stmt = (
+            select(
+                User.is_active,
+                User.deletion_requested_at,
+                User.full_name,
+                UserProfile.display_name,
             )
-        ).one_or_none()
+            .outerjoin(UserProfile, UserProfile.user_id == User.id)
+            .where(User.id == user_id)
+        )
+        if lock:
+            stmt = stmt.with_for_update(read=True, of=User)
+        row = (await self._session.execute(stmt)).one_or_none()
         if row is None:
             return None
         return ParticipantAccount(

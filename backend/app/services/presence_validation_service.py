@@ -6,9 +6,9 @@ Confirmation, in ONE transaction and in this order (CTO decisions E1 and E2 of 0
 2. existing operation of this agent and key -> replay, or ``409 IDEMPOTENCY_KEY_REUSED``;
 3. campaign (``FOR SHARE``): status ``open`` and ``opens_at <= clock < closes_at``;
 4. session looked up by digest WITHOUT lock -> unknown: ``INVALID``;
-5. every remaining lock: Passport ``FOR UPDATE``, session re-read ``FOR UPDATE``,
-   registration ``FOR SHARE``; THEN one ``clock_timestamp()`` read, behind every lock
-   wait;
+5. every remaining lock: participant user ``FOR SHARE``, Passport ``FOR UPDATE``,
+   session re-read ``FOR UPDATE``, registration ``FOR SHARE``; THEN one
+   ``clock_timestamp()`` read, behind every lock wait;
 6. on that clock: window (``OUTSIDE_WINDOW``) -> session gone, purged by 01B
    (``INVALID``) -> self-validation -> expired (``EXPIRED``) -> Passport and account
    active -> registration ``confirmed``;
@@ -191,7 +191,7 @@ class PresenceValidationService:
             raise presence_error(PresenceErrorCode.SELF_VALIDATION_FORBIDDEN)
         if is_expired(state.expires_at, now):
             raise presence_error(PresenceErrorCode.CREDENTIAL_EXPIRED)
-        account = await self._repo.participant_account(state.user_id)
+        account = await self._repo.participant_account(state.user_id, lock=False)
         if account is None or not account.is_available or passport.status != PassportStatus.ACTIVE:
             raise presence_error(PresenceErrorCode.PASSPORT_NOT_ACTIVE)
 
@@ -317,6 +317,7 @@ class PresenceValidationService:
         if ref is None:
             raise await reject(PresenceErrorCode.CREDENTIAL_INVALID, None)
         # Every remaining lock, in the E1 order, BEFORE any time-based decision.
+        account = await repo.participant_account(ref.user_id, lock=True)
         passport = await repo.passport_state(ref.passport_id, lock=True)
         state = await repo.session_state(ref.id, lock=True)
         registration = await repo.registration_state(campaign_id, ref.user_id, lock=True)
@@ -336,7 +337,6 @@ class PresenceValidationService:
             raise await reject(PresenceErrorCode.SELF_VALIDATION_FORBIDDEN, participant)
         if is_expired(state.expires_at, now):
             raise await reject(PresenceErrorCode.CREDENTIAL_EXPIRED, participant)
-        account = await repo.participant_account(participant)
         if account is None or not account.is_available or passport.status != PassportStatus.ACTIVE:
             raise await reject(PresenceErrorCode.PASSPORT_NOT_ACTIVE, participant)
 
