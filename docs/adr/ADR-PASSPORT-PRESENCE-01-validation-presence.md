@@ -270,17 +270,34 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
   `presence_records` et `UNIQUE (agent_user_id, client_operation_id)` sur
   `presence_operations`. Une `IntegrityError` déclenche une relecture dans une nouvelle
   transaction (`already_processed` ou rejeu), jamais une seconde écriture.
-- **Ordre des verrous (amendement CTO E1 de 01C, 2026-11-28 ; complément proposé après la
-  revue de `e824f6bb`, à valider par le CTO)**, identique pour toute confirmation :
-  affectation (`FOR SHARE`) → campagne (`FOR SHARE`) → recherche de la session par HMAC
-  **sans verrou** (pour connaître le Passport et le participant) → **compte du participant
-  (`users`, `FOR SHARE`)** → **Passport `FOR UPDATE`** → nouvelle lecture de la session par
-  son identifiant (`FOR UPDATE`) → inscription (`FOR SHARE`).
+- **Ordre des verrous (amendement CTO E1 de 01C, 2026-11-28 ; compléments validés par le
+  CTO après les revues de `e824f6bb` et `ab596b53`)**, identique pour toute confirmation.
+  Principe : **les comptes sont verrouillés avant leurs lignes métier dépendantes**.
+  1. compte de l'agent (`users`, `FOR SHARE`) et revérification de sa disponibilité ;
+  2. affectation (`FOR SHARE`) ;
+  3. campagne (`FOR SHARE`) ;
+  4. recherche de la session par HMAC **sans verrou** (pour connaître le Passport et le
+     participant) ;
+  5. compte du participant (`users`, `FOR SHARE`) ;
+  6. Passport (`FOR UPDATE`) ;
+  7. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ;
+  8. inscription (`FOR SHARE`) ;
+  9. T1 : une lecture de `clock_timestamp()`, puis toutes les décisions ;
+  10. T2 : consommation atomique au moment de l'écriture.
+  - **Le compte de l'agent est verrouillé et revérifié en premier** (décision A1, option
+    C) : une suspension, une demande de suppression ou une suppression définitive de
+    l'agent ne peut ni interbloquer la confirmation ni être validée pendant celle-ci.
+    Compte devenu indisponible avant l'obtention du verrou : mêmes réponses que
+    l'authentification (`401 UNAUTHORIZED` si le compte n'existe plus, `403
+    ACCOUNT_PENDING_DELETION`, `403 ACCOUNT_SUSPENDED`), **sans** opération, présence ni
+    consommation. Agent et participant identiques : les deux `FOR SHARE` portent sur la
+    même ligne dans la même transaction, sans attente, et le refus d'auto-validation
+    s'applique.
   - **Aucune session n'est verrouillée avant le Passport** : c'est l'ordre de l'émission
     01B (Passport puis sessions), ce qui exclut l'interblocage avec la purge des sessions
     expirées. Le verrou du Passport sérialise les confirmations d'un même participant ;
     les contraintes uniques restent un filet de sécurité.
-  - **Le compte du participant est verrouillé avant le Passport** (revue P2) : une
+  - **Le compte du participant est verrouillé avant le Passport** (revue P2, validé) : une
     suspension ou une demande de suppression (`UPDATE users`) ne peut plus être validée
     entre le contrôle du compte et l'enregistrement de la présence. L'ordre suit celui de
     la cascade de suppression définitive (`users` → passports → sessions), ce qui exclut
@@ -292,8 +309,9 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
     `users`, par leurs clés étrangères, compatible avec `FOR SHARE`. L'authentification ne
     fait que lire.
 - **Ordre des contrôles (amendement CTO E2 de 01C ; complément après la revue P1)**, dans
-  une transaction : drapeau → authentification et débit → affectation (`403` avant toute
-  lecture de l'identifiant) → opération existante (rejeu ou `409`) → statut de la campagne
+  une transaction : drapeau → authentification et débit → compte de l'agent revérifié
+  sous verrou → affectation (`403` avant toute lecture de l'identifiant) → opération
+  existante (rejeu ou `409`) → statut de la campagne
   et fenêtre → session introuvable (`INVALID`) → **tous les verrous restants** (compte,
   Passport, session, inscription) → **une seule lecture de `clock_timestamp()` après le
   dernier verrou** → sur cette horloge : fenêtre (`OUTSIDE_WINDOW`) → session disparue
@@ -353,6 +371,7 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **D** interblocage confirmation / purge 01B (C1 de 01C) | session verrouillée avant le Passport pendant qu'une émission tient le Passport et purge cette session | ordre unique des verrous (§ 7, E1) : aucune session verrouillée avant le Passport | purge pendant une confirmation en attente → `INVALID`, sans interblocage |
 | **T** horloge périmée après une attente de verrou (revue P1 de `e824f6bb`) | décision de fenêtre ou d'expiration prise sur une heure lue avant l'attente du verrou d'inscription : présence après la fermeture, `already_processed` hors fenêtre | horloge lue **après le dernier verrou** ; consommation atomique bornée par l'expiration **et** la fenêtre sur une seule valeur d'horloge | verrou d'inscription tenu au-delà de `presence_closes_at` ou de l'expiration, avec et sans présence existante ; consommation directe hors fenêtre refusée |
 | **E** compte suspendu ou en suppression pendant une confirmation (revue P2 de `e824f6bb`) | `UPDATE users` validé entre le contrôle du compte et l'insertion de la présence | `users` `FOR SHARE` avant le Passport (§ 7) | suspension et demande de suppression dans les deux ordres ; suppression définitive concurrente sans interblocage |
+| **E** / **D** compte de l'agent indisponible ou supprimé pendant sa confirmation (A1, revue de `ab596b53`) | authentification périmée pendant la transaction ; suppression définitive de l'agent interbloquée (affectation tenue, puis clé étrangère vers l'agent) | compte de l'agent `FOR SHARE` et revérifié **avant** l'affectation (§ 7) | suspension, demande de suppression et suppression définitive de l'agent dans les deux ordres ; refus sans écriture |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -417,3 +436,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-27 | Correction P3-1 de la revue 01B (option A du CTO) : domaine `presence-ip:` pour la clé de comptage par IP et exigences sur `RATE_LIMIT_KEY_PEPPER` quand le drapeau est actif (§ 10). Statut **inchangé** : `APPROVED`. |
 | 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C : ordre unique des verrous et des contrôles, réévaluation de la session sous `clock_timestamp()` après le verrou du Passport (§ 7) ; empreinte HMAC versionnée `operation-fingerprint:v1:` (§ 7, § 8) ; refus persistés ou non (§ 8) ; parseur local sans écho et interblocage exclu (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-28 | Revue CTO de `e824f6bb` (NO-GO, P1 et P2). Corrections proposées, à valider : horloge lue après le dernier verrou et consommation atomique bornée par la fenêtre (§ 7, P1) ; compte du participant `FOR SHARE` avant le Passport, après audit de l'ordre des verrous des flux de suspension et de suppression (§ 7, P2) ; deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
+| 2026-11-28 | Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; A1, option C : compte de l'agent `FOR SHARE` et revérifié avant l'affectation, ordre complet en dix étapes (§ 7) ; risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |

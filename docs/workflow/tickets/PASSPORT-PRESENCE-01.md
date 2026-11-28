@@ -181,9 +181,11 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
   - suspension concurrente du Passport testée dans les deux ordres de verrouillage ;
   - aucun secret, code manuel ni QR en clair dans les logs, Redis, erreurs ou colonnes.
 - [ ] 01C (arbitrages CTO E1 à E12 et règle C5, 2026-11-28) :
-  - ordre unique des verrous (affectation → campagne → recherche sans verrou → compte du
-    participant `FOR SHARE` [proposé après la revue P2] → Passport `FOR UPDATE` → session
-    relue `FOR UPDATE` → inscription), aucune session verrouillée avant le Passport ;
+  - ordre unique des verrous, validé par le CTO (compte de l'agent `FOR SHARE` et
+    revérifié → affectation → campagne → recherche sans verrou → compte du participant
+    `FOR SHARE` → Passport `FOR UPDATE` → session relue `FOR UPDATE` → inscription) ;
+    comptes verrouillés avant leurs lignes métier ; aucune session verrouillée avant le
+    Passport ;
   - une seule lecture de `clock_timestamp()` après le dernier verrou, sur laquelle
     fenêtre, expiration et états sont évalués ; consommation atomique bornée par
     l'expiration et la fenêtre (revue P1) ;
@@ -234,6 +236,7 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | Cadrage 01C présenté (audit en lecture seule, écarts C1 à C5). Arbitrages CTO E1 à E12 et règle C5 (texte ci-dessous). GO 01C **en local** : branche `feature/passport-presence-01c-validation` depuis `21717d62`. Amendements ADR (§ 5, § 7, § 8, § 9) et PRD (§ 6). Ni push, ni PR, ni fusion, ni déploiement, ni activation sans nouveau GO. |
 | 2026-11-28 | Lot 01C implémenté en local jusqu'à `18e28118` et rapport présenté. Arbitrage CTO E6 définitif (option A complétée) et validation des trois choix de conception (texte ci-dessous) ; amendement du PRD (§ 6). Suite autorisée en local : correction E6 en commit atomique, tests ciblés, analyse statique, mutations, auto-revue de `21717d62..HEAD`, rapport de sécurité. Suite Linux et gitleaks reportées après la revue humaine du diff final. Ni push, ni PR, ni déploiement, ni activation. |
 | 2026-11-28 | Corrections E6 (`60654844`), `Content-Length` non ASCII (`ea185ed0`) et ADR (`e824f6bb`). Domaine présence sur `e824f6bb` : 307 passed. Revue CTO de `e824f6bb` : O1 et O2 confirmés, **NO-GO** pour publication (P1 horloge périmée après le dernier verrou, P2 course sur la désactivation du compte ; texte ci-dessous). Audit de l'ordre des verrous des flux de suspension et de suppression ; corrections P1 et P2 en local, amendement de l'ordre E1 proposé (ADR § 7). Ni suite Linux, ni gitleaks, ni push, ni PR. |
+| 2026-11-28 | Corrections P1 (`fcd8a64d`), P2 (`6a96e598`) et preuves (`ab596b53`) : domaine présence 322 passed, mutations M1–M17 tuées. Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; constat A1 (suppression définitive de l'agent pendant sa confirmation : interblocage), **option C** retenue (texte ci-dessous). `ab596b53` n'est plus le SHA définitif. Ni suite Linux, ni gitleaks, ni push, ni PR. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -329,6 +332,70 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### Revue CTO de `ab596b53` (2026-11-28) — mot pour mot
+
+« Les corrections P1/P2 sont maintenant convaincantes : **je valide l’ordre “compte
+participant avant Passport”**. Les tests dans les deux ordres, la reproduction de l’ancien
+deadlock et les mutants M13–M17 apportent les preuves attendues.
+
+Pour **A1, je choisis l’option C**.
+
+### Pourquoi C plutôt que le P3 proposé
+
+Un interblocage reproductible lors d’une suppression définitive n’est pas seulement
+documentaire, même si l’opération vient aujourd’hui d’un script de maintenance :
+
+- PostgreSQL annule réellement une opération ;
+- la suppression devient imprévisible et nécessite une reprise manuelle ;
+- une future purge automatisée hériterait du défaut ;
+- l’authentification de l’agent peut devenir périmée pendant la transaction.
+
+L’option B supprimerait probablement le deadlock, mais verrouiller le compte sans
+revérifier son état laisserait un agent suspendu ou en suppression terminer une
+confirmation commencée auparavant.
+
+### Ordre amendé retenu
+
+Le compte de l’agent doit être verrouillé en `FOR SHARE` et revérifié **avant
+l’affectation**. Ensuite, conserver l’ordre déjà corrigé pour le participant :
+
+1. compte agent `FOR SHARE` + disponibilité ;
+2. affectation `FOR SHARE` ;
+3. campagne `FOR SHARE` ;
+4. recherche de session sans verrou ;
+5. compte participant `FOR SHARE` + disponibilité ;
+6. Passport `FOR UPDATE` ;
+7. session `FOR UPDATE` ;
+8. inscription `FOR SHARE` ;
+9. T1, décisions ;
+10. T2 atomique au moment de l’écriture.
+
+Cette règle suit le principe global : **verrouiller les comptes avant leurs lignes
+métier dépendantes**.
+
+### Preuves supplémentaires requises
+
+Avant de figer le prochain SHA :
+
+- suppression définitive de l’agent dans les deux ordres ;
+- suspension de l’agent dans les deux ordres ;
+- demande de suppression de l’agent dans les deux ordres ;
+- confirmation refusée si son compte devient indisponible avant l’obtention du verrou ;
+- aucune présence, opération ou consommation lors du refus ;
+- mutant sans verrou agent ;
+- mutant verrou agent placé après l’affectation ;
+- mutant supprimant la revérification de disponibilité.
+
+Le cas agent = participant doit également rester sans deadlock et aboutir au refus
+d’auto-validation prévu.
+
+Donc :
+
+- **ordre participant amendé : validé** ;
+- **A1 : option C** ;
+- **`ab596b53` n’est plus le SHA définitif**, puisqu’une correction est requise ;
+- toujours pas de Linux, Gitleaks, push ou PR avant le nouveau diff figé. »
 
 ### Revue CTO de `e824f6bb` (2026-11-28) — mot pour mot
 

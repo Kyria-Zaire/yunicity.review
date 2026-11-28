@@ -197,6 +197,10 @@ Règles communes aux routes agent (arbitrages CTO E1 à E12 et règle C5 de 01C,
   lecture bornée du corps → affectation → analyse du corps → débit des codes manuels →
   traitement. Le corps n'est lu qu'après l'authentification et le débit, n'est analysé
   qu'après l'affectation, et son contenu brut n'est jamais journalisé.
+- Confirmation : le compte de l'agent est **revérifié sous verrou** au début de la
+  transaction (A1). S'il est devenu indisponible depuis l'authentification, la réponse
+  est celle de l'authentification (`401 UNAUTHORIZED` si le compte n'existe plus, `403
+  ACCOUNT_PENDING_DELETION`, `403 ACCOUNT_SUSPENDED`), sans opération enregistrée.
 - Débit (E11) : 600 / h par agent, partagés entre `resolve`, `confirmations` et la
   relecture d'opération ; 30 / 10 min par agent pour les identifiants manuels (`resolve`
   et `confirmations`). Valeurs configurables (`PRESENCE_AGENT_LIMIT_PER_HOUR`,
@@ -407,6 +411,7 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C (§ 6) : parseur local sans écho, format d'erreur Yunicity avec `operation_id` et `replayed`, nouvelle clé par scan, `EXPIRED` / `INVALID`, données affichées par `resolve`, liste `assigned`, débits agent, `is_test` sans blocage, contrat à reporter dans `YUNIMOBILE-0015C`. Statut et phase **inchangés**. |
 | 2026-11-28 | Arbitrage CTO E6 définitif (§ 6) : `display_name` du profil ignoré s'il est égal au nom complet normalisé ; `display_name` et `initial` à `null` pour un nom d'un seul mot ; jamais `full_name`. Choix de conception validés : `403` sans aperçu pour un participant inactif, ordre de lecture et d'analyse du corps, rejeu avec `presence_id: null` après suppression des données. Statut et phase **inchangés**. |
 | 2026-11-28 | Revue CTO de `e824f6bb` : O1 (erreurs aplaties) et O2 (initiale avec pseudonyme) confirmés, déjà décrits au § 6. Correction P1 : `validated_at` = instant de consommation, toujours dans la fenêtre (§ 6). Statut et phase **inchangés**. |
+| 2026-11-28 | Revue CTO de `ab596b53`, A1 option C : compte de l'agent revérifié sous verrou au début de la confirmation, avec les réponses de l'authentification et sans opération (§ 6). Statut et phase **inchangés**. |
 
 # 13. BMAD
 
