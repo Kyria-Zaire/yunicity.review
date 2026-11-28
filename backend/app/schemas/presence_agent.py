@@ -106,7 +106,9 @@ class ConfirmationResponse(BaseModel):
 
     operation_id: uuid.UUID
     result: Literal["posted", "already_processed"]
-    presence_id: uuid.UUID
+    #: ``None`` only when replaying an operation whose presence was since deleted with
+    #: the participant's account (``ON DELETE SET NULL`` keeps the audit row).
+    presence_id: uuid.UUID | None
     validated_at: datetime
     replayed: bool
 
