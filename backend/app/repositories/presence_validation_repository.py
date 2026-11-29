@@ -1,21 +1,24 @@
 """Data access for agent presence validation (PASSPORT-PRESENCE-01C, ADR § 7).
 
-Lock order, identical for every confirmation (CTO decision E1 of 01C, amended and
-validated after the reviews of e824f6bb and ab596b53). Principle: accounts are locked
-before their dependent business rows.
+Lock order of a confirmation (CTO decision E1 of 01C, amended after the reviews of
+e824f6bb, ab596b53 and 19b7f6c7). Principle: EVERY ``users`` row referenced by a row the
+confirmation locks is locked before that row.
 
-    agent user (FOR SHARE, availability re-checked) -> assignment (FOR SHARE)
-    -> campaign (FOR SHARE) -> session lookup WITHOUT lock -> participant user
-    (FOR SHARE) -> Passport (FOR UPDATE) -> session re-read by id (FOR UPDATE)
-    -> registration (FOR SHARE)
+    agent user (FOR SHARE) -> [unlocked discovery: assignment, operation, campaign,
+    session lookup, referenced accounts] -> participant user (FOR SHARE) -> referenced
+    users (FOR SHARE: campaign creator, assignment editor, registration editor)
+    -> assignment (FOR SHARE) -> campaign (FOR SHARE) -> Passport (FOR UPDATE)
+    -> session re-read by id (FOR UPDATE) -> registration (FOR SHARE)
 
-No session row is ever locked before its Passport, as in the 01B issuance (Passport, then
-sessions): this excludes a deadlock with the purge of expired sessions. Both ``users``
-rows are locked before the rows that depend on them, in the parent -> child order of the
-``users`` cascades: a hard deletion of the agent (``users`` -> assignments) or of the
-participant (``users`` -> passports -> sessions) cannot deadlock with a confirmation, and
-a suspension or a deletion request (``UPDATE users``) is serialised with it. No other
-flow locks ``users`` and then a presence or Passport row (audit of 2026-11-28).
+A hard deletion locks its ``users`` row first, then the rows that reference it: CASCADE
+(passports, sessions, registrations, assignments of the agent) or SET NULL
+(``presence_campaigns.created_by_user_id``, ``presence_agent_assignments.
+changed_by_user_id``, ``presence_registrations.changed_by_user_id``, migration 0067).
+Locking every referenced account first follows that parent -> child order, so no
+deletion can deadlock with a confirmation; a suspension or a deletion request (``UPDATE
+users``) is serialised with it. The references are re-read under the locks: one that
+changed meanwhile restarts the attempt (``lock plan``). No session row is ever locked
+before its Passport, as in the 01B issuance (Passport, then sessions).
 
 Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is
 read by a separate statement *after the last lock* is granted (``clock_now``): an
@@ -30,6 +33,7 @@ Only peppered digests are read or written; this module never sees a clear creden
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -105,6 +109,7 @@ class CampaignWindow:
     status: str
     presence_opens_at: datetime
     presence_closes_at: datetime
+    created_by_user_id: uuid.UUID | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +150,13 @@ class AgentAccount:
 class RegistrationState:
     id: uuid.UUID
     status: str
+    changed_by_user_id: uuid.UUID | None
+
+
+@dataclass(frozen=True, slots=True)
+class AssignmentState:
+    active: bool
+    changed_by_user_id: uuid.UUID | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,6 +200,41 @@ class PresenceValidationRepository:
         return AgentAccount(
             is_active=bool(row.is_active),
             deletion_requested=row.deletion_requested_at is not None,
+        )
+
+    async def assignment_state(
+        self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID, *, lock: bool
+    ) -> AssignmentState | None:
+        """The agent's assignment to this campaign, with the account that last changed it."""
+        stmt = select(
+            PresenceAgentAssignment.status, PresenceAgentAssignment.changed_by_user_id
+        ).where(
+            PresenceAgentAssignment.campaign_id == campaign_id,
+            PresenceAgentAssignment.agent_user_id == agent_user_id,
+        )
+        if lock:
+            stmt = stmt.with_for_update(read=True)
+        row = (await self._session.execute(stmt)).one_or_none()
+        if row is None:
+            return None
+        return AssignmentState(
+            active=row.status == PresenceAssignmentStatus.ACTIVE.value,
+            changed_by_user_id=row.changed_by_user_id,
+        )
+
+    async def lock_accounts(self, user_ids: Collection[uuid.UUID]) -> None:
+        """``FOR SHARE`` of further ``users`` rows, before the rows that reference them.
+
+        A missing row (account deleted meanwhile) locks nothing: the references to it
+        are ``NULL`` once its deletion has committed.
+        """
+        if not user_ids:
+            return
+        await self._session.execute(
+            select(User.id)
+            .where(User.id.in_(sorted(user_ids)))
+            .order_by(User.id)
+            .with_for_update(read=True)
         )
 
     async def has_active_assignment(
@@ -282,6 +329,7 @@ class PresenceValidationRepository:
             PresenceCampaign.status,
             PresenceCampaign.presence_opens_at,
             PresenceCampaign.presence_closes_at,
+            PresenceCampaign.created_by_user_id,
         ).where(PresenceCampaign.id == campaign_id)
         if lock:
             stmt = stmt.with_for_update(read=True)
@@ -292,6 +340,7 @@ class PresenceValidationRepository:
             status=row.status,
             presence_opens_at=row.presence_opens_at,
             presence_closes_at=row.presence_closes_at,
+            created_by_user_id=row.created_by_user_id,
         )
 
     # ------------------------------------------------------- session and Passport
@@ -392,7 +441,11 @@ class PresenceValidationRepository:
     async def registration_state(
         self, campaign_id: uuid.UUID, user_id: uuid.UUID, *, lock: bool
     ) -> RegistrationState | None:
-        stmt = select(PresenceRegistration.id, PresenceRegistration.status).where(
+        stmt = select(
+            PresenceRegistration.id,
+            PresenceRegistration.status,
+            PresenceRegistration.changed_by_user_id,
+        ).where(
             PresenceRegistration.campaign_id == campaign_id,
             PresenceRegistration.user_id == user_id,
         )
@@ -401,7 +454,9 @@ class PresenceValidationRepository:
         row = (await self._session.execute(stmt)).one_or_none()
         if row is None:
             return None
-        return RegistrationState(id=row.id, status=row.status)
+        return RegistrationState(
+            id=row.id, status=row.status, changed_by_user_id=row.changed_by_user_id
+        )
 
     # ----------------------------------------------------------------- presence
 

@@ -1621,6 +1621,241 @@ async def test_agent_who_is_the_participant_gets_self_validation_without_waiting
     assert all(row.consumed_at is None for row in await _session_rows(passport_id))
 
 
+# ------------------- accounts referenced by locked rows (review of 19b7f6c7, P2 #1)
+
+
+_PARTICIPANT_ROLES = {
+    # presence_campaigns.created_by_user_id -> users, ON DELETE SET NULL (migration 0067).
+    "campaign_creator": "UPDATE presence_campaigns SET created_by_user_id = :u WHERE id = :c",
+    # presence_agent_assignments.changed_by_user_id -> users, ON DELETE SET NULL.
+    "assignment_editor": (
+        "UPDATE presence_agent_assignments SET changed_by_user_id = :u WHERE campaign_id = :c"
+    ),
+}
+
+
+async def _give_role(statement: str, user_id: uuid.UUID, campaign_id: uuid.UUID) -> None:
+    async with _factory()() as session:
+        await session.execute(text(statement), {"u": user_id, "c": campaign_id})
+        await session.commit()
+
+
+async def _delete_user(user_id: uuid.UUID) -> None:
+    async with _factory()() as admin:
+        await admin.execute(text("DELETE FROM users WHERE id = :u"), {"u": user_id})
+        await admin.commit()
+
+
+def _hold_passport(passport_id: uuid.UUID) -> Any:
+    return select(Passport.id).where(Passport.id == passport_id).with_for_update()
+
+
+@pytest.mark.parametrize("role", sorted(_PARTICIPANT_ROLES))
+async def test_deletion_in_progress_of_a_multi_role_participant_never_deadlocks(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, role: str
+) -> None:
+    """Order 1. ``DELETE FROM users`` of the participant holds its ``users`` row and is
+    stopped on its Passport (cascade) before reaching the campaign or assignment row it
+    must set to NULL. The confirmation must wait on that ``users`` row WITHOUT holding
+    the campaign or the assignment; it then finds the session gone: ``INVALID``."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _give_role(_PARTICIPANT_ROLES[role], s.participant.user_id, s.campaign_id)
+    async with _factory()() as blocker:
+        await blocker.execute(_hold_passport(s.passport_id))
+        deletion = asyncio.create_task(_delete_user(s.participant.user_id))
+        await _wait_for_lock_waiters(1)
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(2)
+        await blocker.commit()
+    await asyncio.wait_for(deletion, timeout=15)
+    response = await asyncio.wait_for(confirmation, timeout=15)
+    _assert_rejected(response, "PRESENCE_CREDENTIAL_INVALID", 422)
+    assert await _presences(s.campaign_id) == []
+    (operation,) = await _operations(s.campaign_id)
+    assert (operation.result, operation.participant_user_id) == ("rejected", None)
+    assert await _session_rows(s.passport_id) == []
+
+
+@pytest.mark.parametrize("role", sorted(_PARTICIPANT_ROLES))
+async def test_confirmation_holding_a_multi_role_participant_completes_before_its_deletion(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, role: str
+) -> None:
+    """Order 2. The confirmation holds every lock (stopped on the presence insert); the
+    deletion waits on the participant ``users`` row, then cascades once it committed."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    await _give_role(_PARTICIPANT_ROLES[role], s.participant.user_id, s.campaign_id)
+    async with _factory()() as blocker:
+        await blocker.execute(text("LOCK TABLE presence_records IN SHARE MODE"))
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        deletion = asyncio.create_task(_delete_user(s.participant.user_id))
+        await _wait_for_lock_waiters(2)
+        assert not deletion.done()
+        await blocker.commit()
+    response = await asyncio.wait_for(confirmation, timeout=15)
+    await asyncio.wait_for(deletion, timeout=15)
+    assert response.status_code == 201, response.text
+    # Cascade: presence and sessions gone; the audit row stays, detached (SET NULL).
+    assert await _presences(s.campaign_id) == []
+    assert await _session_rows(s.passport_id) == []
+    (operation,) = await _operations(s.campaign_id)
+    assert (operation.result, operation.participant_user_id) == ("posted", None)
+
+
+async def _third_party_editor(
+    client: AsyncClient, factory: RbacUserFactory, s: Scenario
+) -> tuple[AuthenticatedUser, uuid.UUID]:
+    """A staff account that changed the registration AND the agent assignment (SET NULL
+    references), with a Passport so that its deletion can be held on the cascade."""
+    editor, editor_passport = await _participant(client, factory, full_name="Camille Staff")
+    async with _factory()() as session:
+        for statement in (
+            "UPDATE presence_registrations SET changed_by_user_id = :u WHERE campaign_id = :c",
+            "UPDATE presence_agent_assignments SET changed_by_user_id = :u WHERE campaign_id = :c",
+        ):
+            await session.execute(text(statement), {"u": editor.user_id, "c": s.campaign_id})
+        await session.commit()
+    return editor, editor_passport
+
+
+async def test_deletion_in_progress_of_a_third_party_editor_never_deadlocks(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Order 1. The editor's deletion holds its ``users`` row (stopped on its Passport);
+    the confirmation locks that account before the rows it edited, so it waits there."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    editor, editor_passport = await _third_party_editor(auth_client, rbac_user_factory, s)
+    async with _factory()() as blocker:
+        await blocker.execute(_hold_passport(editor_passport))
+        deletion = asyncio.create_task(_delete_user(editor.user_id))
+        await _wait_for_lock_waiters(1)
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(2)
+        await blocker.commit()
+    await asyncio.wait_for(deletion, timeout=15)
+    response = await asyncio.wait_for(confirmation, timeout=15)
+    assert response.status_code == 201, response.text
+    assert len(await _presences(s.campaign_id)) == 1
+    (operation,) = await _operations(s.campaign_id)
+    assert operation.result == "posted"
+
+
+async def test_confirmation_holding_a_third_party_editor_completes_before_its_deletion(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory
+) -> None:
+    """Order 2, the deadlock without the editor lock: the confirmation holds the
+    assignment and waits on the Passport; the deletion would set the registration
+    editor to NULL, then wait on the assignment, while the confirmation would wait on
+    that registration. Editor locked first: the deletion waits on it."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    editor, _editor_passport = await _third_party_editor(auth_client, rbac_user_factory, s)
+    async with _factory()() as blocker:
+        await blocker.execute(_hold_passport(s.passport_id))
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+        )
+        await _wait_for_lock_waiters(1)
+        deletion = asyncio.create_task(_delete_user(editor.user_id))
+        await _wait_for_lock_waiters(2)
+        assert not deletion.done()
+        await blocker.commit()
+    response = await asyncio.wait_for(confirmation, timeout=15)
+    await asyncio.wait_for(deletion, timeout=15)
+    assert response.status_code == 201, response.text
+    assert len(await _presences(s.campaign_id)) == 1
+    async with _factory()() as session:
+        assert await session.get(User, editor.user_id) is None
+
+
+async def test_a_reference_changed_during_the_discovery_restarts_the_attempt(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The registration editor changes between the unlocked discovery and the locks:
+    the new account was not locked first, so the attempt restarts and locks it."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    late_editor = await rbac_user_factory()
+    original = PresenceValidationRepository.registration_state
+    edits: list[int] = []
+
+    async def _registration_state_with_a_late_edit(
+        self: PresenceValidationRepository,
+        campaign_id: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        lock: bool,
+    ) -> Any:
+        result = await original(self, campaign_id, user_id, lock=lock)
+        if not lock and not edits:
+            edits.append(1)
+            async with _factory()() as staff:
+                await staff.execute(
+                    text(
+                        "UPDATE presence_registrations SET changed_by_user_id = :u "
+                        "WHERE campaign_id = :c"
+                    ),
+                    {"u": late_editor.user_id, "c": s.campaign_id},
+                )
+                await staff.commit()
+        return result
+
+    monkeypatch.setattr(
+        PresenceValidationRepository, "registration_state", _registration_state_with_a_late_edit
+    )
+    with caplog.at_level(logging.WARNING, logger="app.services.presence_validation_service"):
+        response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+    assert response.status_code == 201, response.text
+    assert caplog.text.count("presence_confirmation_lock_plan_restart") == 1
+    assert len(await _presences(s.campaign_id)) == 1
+    assert len(await _operations(s.campaign_id)) == 1
+
+
+async def test_every_users_reference_of_a_locked_table_is_in_the_lock_plan() -> None:
+    """Guard: the lock plan covers each foreign key to ``users`` of the tables a
+    confirmation locks. A new reference must be added to the plan (and to this list)."""
+    async with _factory()() as session:
+        rows = (
+            await session.execute(
+                text(
+                    "SELECT cl.relname, a.attname, c.confdeltype::text "
+                    "FROM pg_constraint c "
+                    "JOIN pg_class cl ON cl.oid = c.conrelid "
+                    "JOIN pg_attribute a ON a.attrelid = c.conrelid "
+                    "AND a.attnum = ANY (c.conkey) "
+                    "WHERE c.contype = 'f' AND c.confrelid = 'users'::regclass "
+                    "AND cl.relname = ANY (:tables)"
+                ),
+                {
+                    "tables": [
+                        "users",
+                        "presence_agent_assignments",
+                        "presence_campaigns",
+                        "passports",
+                        "presence_sessions",
+                        "presence_registrations",
+                    ]
+                },
+            )
+        ).all()
+    assert sorted((r[0], r[1], r[2]) for r in rows) == [
+        ("passports", "user_id", "c"),  # participant account, locked first
+        ("presence_agent_assignments", "agent_user_id", "c"),  # agent account, locked first
+        ("presence_agent_assignments", "changed_by_user_id", "n"),  # referenced, locked first
+        ("presence_campaigns", "created_by_user_id", "n"),  # referenced, locked first
+        ("presence_registrations", "changed_by_user_id", "n"),  # referenced, locked first
+        ("presence_registrations", "user_id", "c"),  # participant account
+        ("presence_sessions", "user_id", "c"),  # participant account
+    ]
+
+
 # ------------------------------------------------------------ lock order (E1)
 
 
