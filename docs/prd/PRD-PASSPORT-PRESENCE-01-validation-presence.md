@@ -272,6 +272,10 @@ Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "m
   L'identité de la réponse rejouée est garantie, **sauf pour les références effacées
   ultérieurement au titre de la suppression des données** : si la présence a disparu
   avec le compte du participant, le rejeu renvoie `presence_id: null`.
+- Un rejeu exige toujours un agent autorisé **au moment du rejeu**, y compris après une
+  course sur la même clé : compte supprimé → `401 UNAUTHORIZED`, compte suspendu ou en
+  suppression → `403` (codes de l'authentification), affectation révoquée → `403
+  PRESENCE_AGENT_NOT_ASSIGNED`. Aucune écriture dans ces cas.
 - Une session expirée encore présente renvoie `410 PRESENCE_CREDENTIAL_EXPIRED` ; déjà
   purgée par l'émission 01B, `422 PRESENCE_CREDENTIAL_INVALID`. Le client traite les deux
   par un nouveau scan (E2).
@@ -412,6 +416,7 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-28 | Arbitrage CTO E6 définitif (§ 6) : `display_name` du profil ignoré s'il est égal au nom complet normalisé ; `display_name` et `initial` à `null` pour un nom d'un seul mot ; jamais `full_name`. Choix de conception validés : `403` sans aperçu pour un participant inactif, ordre de lecture et d'analyse du corps, rejeu avec `presence_id: null` après suppression des données. Statut et phase **inchangés**. |
 | 2026-11-28 | Revue CTO de `e824f6bb` : O1 (erreurs aplaties) et O2 (initiale avec pseudonyme) confirmés, déjà décrits au § 6. Correction P1 : `validated_at` = instant de consommation, toujours dans la fenêtre (§ 6). Statut et phase **inchangés**. |
 | 2026-11-28 | Revue CTO de `ab596b53`, A1 option C : compte de l'agent revérifié sous verrou au début de la confirmation, avec les réponses de l'authentification et sans opération (§ 6). Statut et phase **inchangés**. |
+| 2026-11-29 | Revue CTO de `19b7f6c7` : un rejeu, y compris après une course sur la même clé, exige un agent autorisé au moment du rejeu (§ 6). Statut et phase **inchangés**. |
 
 # 13. BMAD
 

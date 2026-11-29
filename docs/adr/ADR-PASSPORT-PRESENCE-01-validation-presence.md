@@ -270,20 +270,52 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
   `presence_records` et `UNIQUE (agent_user_id, client_operation_id)` sur
   `presence_operations`. Une `IntegrityError` déclenche une relecture dans une nouvelle
   transaction (`already_processed` ou rejeu), jamais une seconde écriture.
-- **Ordre des verrous (amendement CTO E1 de 01C, 2026-11-28 ; compléments validés par le
-  CTO après les revues de `e824f6bb` et `ab596b53`)**, identique pour toute confirmation.
-  Principe : **les comptes sont verrouillés avant leurs lignes métier dépendantes**.
+- **Ordre des verrous réellement implémenté (amendement CTO E1 de 01C ; compléments
+  après les revues de `e824f6bb`, `ab596b53` et `19b7f6c7`)**, identique pour toute
+  confirmation. Principe : **tout compte `users` référencé par une ligne que la
+  confirmation verrouille est verrouillé avant cette ligne** ; une décision prise sur une
+  lecture sans verrou est reprise sous les verrous.
   1. compte de l'agent (`users`, `FOR SHARE`) et revérification de sa disponibilité ;
-  2. affectation (`FOR SHARE`) ;
-  3. campagne (`FOR SHARE`) ;
-  4. recherche de la session par HMAC **sans verrou** (pour connaître le Passport et le
-     participant) ;
-  5. compte du participant (`users`, `FOR SHARE`) ;
-  6. Passport (`FOR UPDATE`) ;
-  7. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ;
-  8. inscription (`FOR SHARE`) ;
-  9. T1 : une lecture de `clock_timestamp()`, puis toutes les décisions ;
-  10. T2 : consommation atomique au moment de l'écriture.
+  2. découverte **sans verrou** :
+     - affectation : inactive → confirmée sous son verrou, puis `403` avant toute
+       recherche de l'identifiant ;
+     - opération existante : rejeu sous le verrou de l'affectation, ou `409` ;
+     - statut et fenêtre de la campagne : refus décidé sous les verrous de l'affectation
+       et de la campagne, toujours sans recherche de l'identifiant ;
+     - recherche de la session par HMAC : inconnue → `INVALID` sous les mêmes verrous ;
+     - comptes référencés par les lignes à verrouiller : créateur de la campagne
+       (`created_by_user_id`), auteurs de la dernière modification de l'affectation et de
+       l'inscription (`changed_by_user_id`) ;
+  3. compte du participant (`users`, `FOR SHARE`) ;
+  4. comptes référencés (`users`, `FOR SHARE`, en une requête triée par identifiant) ;
+  5. affectation (`FOR SHARE`), revérifiée : révoquée → `403`, sans écriture ;
+  6. campagne (`FOR SHARE`) ;
+  7. Passport (`FOR UPDATE`) ;
+  8. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ;
+  9. inscription (`FOR SHARE`) ;
+  10. vérification du plan de verrous : une référence de compte relue sous verrou qui
+      n'a pas été verrouillée avant sa ligne (modification staff concurrente) fait
+      **recommencer** la tentative, sans aucune écriture ;
+  11. T1 : une lecture de `clock_timestamp()`, puis toutes les décisions ;
+  12. T2 : consommation atomique au moment de l'écriture.
+  - **Pourquoi** (revue de `19b7f6c7`, migration 0067) : une suppression définitive
+    verrouille sa ligne `users`, puis les lignes qui la référencent, en `CASCADE`
+    (passports, sessions, inscriptions, affectations de l'agent) ou en `SET NULL`
+    (`presence_campaigns.created_by_user_id`, `presence_agent_assignments.
+    changed_by_user_id`, `presence_registrations.changed_by_user_id`). Un participant
+    qui a créé la campagne ou modifié l'affectation, ou un membre du staff qui a modifié
+    l'inscription et l'affectation, était supprimé dans l'ordre inverse de la
+    confirmation. Les interblocages correspondants sont reproduits sur `19b7f6c7`.
+  - **Comptes avant lignes** : le compte de l'agent, puis celui du participant, puis
+    les comptes référencés, avant l'affectation et la campagne. L'affectation reste
+    contrôlée **avant toute recherche de session** (lecture sans verrou, refus confirmé
+    sous verrou) et revérifiée sous verrou avant toute écriture.
+  - **Garde** : un test lit le catalogue PostgreSQL. Toute nouvelle clé étrangère vers
+    `users` d'une table verrouillée le fait échouer, et oblige à l'ajouter au plan.
+  - **Limite des redémarrages** : 2. Au-delà, la tentative suivante n'est plus vérifiée.
+    Seule une suppression concurrente de ce nouveau compte pourrait encore interbloquer ;
+    PostgreSQL annulerait alors une transaction. Il faut trois modifications staff
+    successives pendant une même confirmation pour atteindre ce cas.
   - **Le compte de l'agent est verrouillé et revérifié en premier** (décision A1, option
     C) : une suspension, une demande de suppression ou une suppression définitive de
     l'agent ne peut ni interbloquer la confirmation ni être validée pendant celle-ci.
@@ -297,24 +329,24 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
     01B (Passport puis sessions), ce qui exclut l'interblocage avec la purge des sessions
     expirées. Le verrou du Passport sérialise les confirmations d'un même participant ;
     les contraintes uniques restent un filet de sécurité.
-  - **Le compte du participant est verrouillé avant le Passport** (revue P2, validé) : une
-    suspension ou une demande de suppression (`UPDATE users`) ne peut plus être validée
-    entre le contrôle du compte et l'enregistrement de la présence. L'ordre suit celui de
-    la cascade de suppression définitive (`users` → passports → sessions), ce qui exclut
-    l'interblocage avec elle.
+  - **Rejeu après un conflit d'unicité de la clé** (revue de `19b7f6c7`) : il a lieu dans
+    une **nouvelle** transaction, la précédente ayant libéré ses verrous. Le compte de
+    l'agent puis l'affectation sont donc revérifiés sous verrou avant de relire
+    l'opération. Résultat : rejeu idempotent pour un agent autorisé, `403` si
+    l'affectation a été révoquée, `401` si le compte a été supprimé, sans écriture.
   - Audit du 2026-11-28 : aucun flux de l'application ne verrouille `users` puis une ligne
     de présence ou de Passport. Les flux suivants ne verrouillent que `users` et des tables
     hors présence : suspension staff, demande ou annulation de suppression, drapeau de
     test. Le statut admin du Passport et l'émission 01B ne prennent qu'un `KEY SHARE` sur
     `users`, par leurs clés étrangères, compatible avec `FOR SHARE`. L'authentification ne
     fait que lire.
-- **Ordre des contrôles (amendement CTO E2 de 01C ; complément après la revue P1)**, dans
+- **Ordre des contrôles (amendement CTO E2 de 01C ; compléments après les revues)**, dans
   une transaction : drapeau → authentification et débit → compte de l'agent revérifié
-  sous verrou → affectation (`403` avant toute lecture de l'identifiant) → opération
-  existante (rejeu ou `409`) → statut de la campagne
-  et fenêtre → session introuvable (`INVALID`) → **tous les verrous restants** (compte,
-  Passport, session, inscription) → **une seule lecture de `clock_timestamp()` après le
-  dernier verrou** → sur cette horloge : fenêtre (`OUTSIDE_WINDOW`) → session disparue
+  sous verrou → affectation (`403` avant toute recherche de l'identifiant) → opération
+  existante (rejeu ou `409`) → statut et fenêtre de la campagne → session introuvable
+  (`INVALID`) → **tous les verrous restants** (comptes, affectation, campagne, Passport,
+  session, inscription) → **une seule lecture de `clock_timestamp()` après le dernier
+  verrou** → sur cette horloge : statut et fenêtre de la campagne → session disparue
   (`INVALID`) → auto-validation → expirée (`EXPIRED`) → Passport et compte actifs →
   inscription `confirmed` → présence existante (`already_processed`, sans consommer) →
   session déjà consommée (`USED`) → consommation atomique → insertion de la présence et
@@ -372,6 +404,8 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **T** horloge périmée après une attente de verrou (revue P1 de `e824f6bb`) | décision de fenêtre ou d'expiration prise sur une heure lue avant l'attente du verrou d'inscription : présence après la fermeture, `already_processed` hors fenêtre | horloge lue **après le dernier verrou** ; consommation atomique bornée par l'expiration **et** la fenêtre sur une seule valeur d'horloge | verrou d'inscription tenu au-delà de `presence_closes_at` ou de l'expiration, avec et sans présence existante ; consommation directe hors fenêtre refusée |
 | **E** compte suspendu ou en suppression pendant une confirmation (revue P2 de `e824f6bb`) | `UPDATE users` validé entre le contrôle du compte et l'insertion de la présence | `users` `FOR SHARE` avant le Passport (§ 7) | suspension et demande de suppression dans les deux ordres ; suppression définitive concurrente sans interblocage |
 | **E** / **D** compte de l'agent indisponible ou supprimé pendant sa confirmation (A1, revue de `ab596b53`) | authentification périmée pendant la transaction ; suppression définitive de l'agent interbloquée (affectation tenue, puis clé étrangère vers l'agent) | compte de l'agent `FOR SHARE` et revérifié **avant** l'affectation (§ 7) | suspension, demande de suppression et suppression définitive de l'agent dans les deux ordres ; refus sans écriture |
+| **D** suppression définitive d'un compte référencé en `SET NULL` par une ligne verrouillée (revue de `19b7f6c7`) | participant créateur de la campagne ou auteur de la modification de l'affectation ; membre du staff auteur des modifications de l'inscription et de l'affectation : la cascade verrouille `users` puis ces lignes, la confirmation faisait l'inverse | tout compte référencé verrouillé avant sa ligne ; référence modifiée entre-temps → nouvelle tentative ; test de garde sur le catalogue (§ 7) | suppressions dans les deux ordres pour chaque rôle ; changement de référence pendant la découverte ; garde sur les clés étrangères vers `users` |
+| **E** rejeu après conflit d'unicité sans nouvelle autorisation (revue de `19b7f6c7`) | verrous libérés par le rollback, puis relecture de l'opération : affectation révoquée ou compte supprimé entre-temps (`500` si le compte avait disparu) | compte de l'agent puis affectation revérifiés sous verrou dans la nouvelle transaction (§ 7) | rejeu autorisé, affectation révoquée (`403`), compte supprimé (`401`), sans écriture |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -437,3 +471,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C : ordre unique des verrous et des contrôles, réévaluation de la session sous `clock_timestamp()` après le verrou du Passport (§ 7) ; empreinte HMAC versionnée `operation-fingerprint:v1:` (§ 7, § 8) ; refus persistés ou non (§ 8) ; parseur local sans écho et interblocage exclu (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-28 | Revue CTO de `e824f6bb` (NO-GO, P1 et P2). Corrections proposées, à valider : horloge lue après le dernier verrou et consommation atomique bornée par la fenêtre (§ 7, P1) ; compte du participant `FOR SHARE` avant le Passport, après audit de l'ordre des verrous des flux de suspension et de suppression (§ 7, P2) ; deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-28 | Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; A1, option C : compte de l'agent `FOR SHARE` et revérifié avant l'affectation, ordre complet en dix étapes (§ 7) ; risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |
+| 2026-11-29 | Revue CTO de `19b7f6c7` (deux P2, GO de correction locale). Ordre réellement implémenté (§ 7) : découverte sans verrou, puis tous les comptes référencés avant leurs lignes, vérification du plan de verrous avec nouvelle tentative ; rejeu après conflit d'unicité réautorisé sous verrou. Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |

@@ -181,11 +181,15 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
   - suspension concurrente du Passport testée dans les deux ordres de verrouillage ;
   - aucun secret, code manuel ni QR en clair dans les logs, Redis, erreurs ou colonnes.
 - [ ] 01C (arbitrages CTO E1 à E12 et règle C5, 2026-11-28) :
-  - ordre unique des verrous, validé par le CTO (compte de l'agent `FOR SHARE` et
-    revérifié → affectation → campagne → recherche sans verrou → compte du participant
-    `FOR SHARE` → Passport `FOR UPDATE` → session relue `FOR UPDATE` → inscription) ;
-    comptes verrouillés avant leurs lignes métier ; aucune session verrouillée avant le
-    Passport ;
+  - ordre unique des verrous (ADR § 7, ordre réellement implémenté après la revue de
+    `19b7f6c7`) : compte de l'agent `FOR SHARE` et revérifié → découverte sans verrou
+    (affectation contrôlée avant toute recherche de session) → compte du participant →
+    comptes référencés par les lignes à verrouiller → affectation → campagne → Passport
+    `FOR UPDATE` → session relue `FOR UPDATE` → inscription ; tout compte référencé
+    verrouillé avant sa ligne ; référence modifiée → nouvelle tentative ; aucune session
+    verrouillée avant le Passport ;
+  - rejeu après un conflit d'unicité réautorisé sous verrou (compte de l'agent puis
+    affectation) ;
   - une seule lecture de `clock_timestamp()` après le dernier verrou, sur laquelle
     fenêtre, expiration et états sont évalués ; consommation atomique bornée par
     l'expiration et la fenêtre (revue P1) ;
@@ -237,6 +241,8 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | Lot 01C implémenté en local jusqu'à `18e28118` et rapport présenté. Arbitrage CTO E6 définitif (option A complétée) et validation des trois choix de conception (texte ci-dessous) ; amendement du PRD (§ 6). Suite autorisée en local : correction E6 en commit atomique, tests ciblés, analyse statique, mutations, auto-revue de `21717d62..HEAD`, rapport de sécurité. Suite Linux et gitleaks reportées après la revue humaine du diff final. Ni push, ni PR, ni déploiement, ni activation. |
 | 2026-11-28 | Corrections E6 (`60654844`), `Content-Length` non ASCII (`ea185ed0`) et ADR (`e824f6bb`). Domaine présence sur `e824f6bb` : 307 passed. Revue CTO de `e824f6bb` : O1 et O2 confirmés, **NO-GO** pour publication (P1 horloge périmée après le dernier verrou, P2 course sur la désactivation du compte ; texte ci-dessous). Audit de l'ordre des verrous des flux de suspension et de suppression ; corrections P1 et P2 en local, amendement de l'ordre E1 proposé (ADR § 7). Ni suite Linux, ni gitleaks, ni push, ni PR. |
 | 2026-11-28 | Corrections P1 (`fcd8a64d`), P2 (`6a96e598`) et preuves (`ab596b53`) : domaine présence 322 passed, mutations M1–M17 tuées. Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; constat A1 (suppression définitive de l'agent pendant sa confirmation : interblocage), **option C** retenue (texte ci-dessous). `ab596b53` n'est plus le SHA définitif. Ni suite Linux, ni gitleaks, ni push, ni PR. |
+| 2026-11-28 | Correction A1 option C (`19b7f6c7`) : domaine présence 329 passed, mutations M1–M20 tuées. Pièces v3 préparées pour la revue. |
+| 2026-11-29 | Revue CTO de `19b7f6c7` : deux P2 (ordre des verrous pour les comptes référencés en `SET NULL` ; autorisation du rejeu après le conflit d'unicité). GO de correction locale (texte ci-dessous). ADR § 7 mis à jour avec l'ordre réellement implémenté. Ni suite Linux, ni gitleaks, ni push, ni PR. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -332,6 +338,57 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### GO de correction locale après la revue de `19b7f6c7` (2026-11-29) — mot pour mot
+
+« GO pour corriger en local les deux P2 relevés sur PASSPORT-PRESENCE-01C.
+
+Repars du SHA 19b7f6c7e60a07ac91dad9477bb37dfc2b79d1cc. Vérifie la branche et l’état du
+worktree, puis relis CLAUDE.md, le ticket, l’ADR § 7 et § 9 et le PRD § 6. Préserve le
+travail existant.
+
+1. P2 — Ordre des verrous quand le participant cumule plusieurs rôles
+
+Le verrou du compte agent en premier règle A1 dans les cas couverts. Il reste un cas où la
+confirmation verrouille la campagne ou l’affectation avant le compte du participant, alors
+que la suppression définitive de ce compte suit l’ordre inverse à cause des références ON
+DELETE SET NULL.
+
+Vérifie dans la migration 0067 les références concernées, notamment
+presence_campaigns.created_by_user_id et presence_agent_assignments.changed_by_user_id.
+Corrige l’ordre des verrous en tenant compte du cycle complet. Préserve le contrôle de
+l’affectation avant toute recherche de session, l’ordre Passport → session et les
+garanties T1/T2. Toute décision fondée sur une lecture préalable doit être revérifiée
+sous les verrous de la transaction.
+
+Ajoute des tests PostgreSQL déterministes dans les deux ordres pour un participant qui a
+créé la campagne et pour un participant qui a modifié l’affectation de l’agent. Vérifie
+la fin des deux transactions, l’absence d’interblocage et l’état final des présences,
+opérations et sessions. Utilise une synchronisation explicite ou l’observation des
+attentes PostgreSQL.
+
+2. P2 — Autorisation après le rollback du conflit d’unicité
+
+Dans _replay_committed(), la transaction précédente a libéré ses verrous. Reprends le
+contrôle du compte agent puis de l’affectation dans la nouvelle transaction, avant de
+relire ou de renvoyer l’opération. Réutilise la logique du chemin normal si possible.
+
+Couvre le rejeu autorisé, la révocation de l’affectation et la suppression du compte entre
+le rollback et la relecture. Attendus : rejeu idempotent pour l’agent autorisé, 403 pour
+l’affectation révoquée, 401 pour le compte supprimé. Aucune écriture supplémentaire et
+aucun 500 dans ces cas.
+
+Livraison attendue
+
+- Commits locaux ciblés et mise à jour de l’ADR et du ticket avec l’ordre réellement
+  implémenté.
+- Résultats des tests ciblés, de la suite du domaine présence, de Ruff et de mypy strict.
+- Nouveau SHA, delta depuis 19b7f6c7, rapport de sécurité actualisé et manifeste SHA-256
+  pour la revue.
+
+Périmètre du GO : corrections et vérifications locales. Suite Linux complète et Gitleaks
+après revue du nouveau SHA. Push, PR, fusion, déploiement et activation du drapeau restent
+hors de ce GO. »
 
 ### Revue CTO de `ab596b53` (2026-11-28) — mot pour mot
 
