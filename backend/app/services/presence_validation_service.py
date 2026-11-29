@@ -608,7 +608,11 @@ class PresenceValidationService:
         client_operation_id: uuid.UUID,
         fingerprint: str,
     ) -> tuple[int, ConfirmationResponse]:
+        """Replay after a key violation, in a NEW transaction: the previous one released
+        its locks, so the agent account and the assignment are checked again first."""
         try:
+            await self._lock_agent_account(campaign_id, agent_user_id)
+            await self._lock_assignment(campaign_id, agent_user_id)
             operation = await self._repo.get_operation(agent_user_id, client_operation_id)
             if operation is None:  # pragma: no cover - the violation proves it exists
                 raise RuntimeError("presence operation vanished after a key violation")

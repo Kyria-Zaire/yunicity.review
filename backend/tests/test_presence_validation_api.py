@@ -49,6 +49,7 @@ from app.repositories.presence_validation_repository import (
     PresenceValidationRepository,
     consume_session_statement,
 )
+from app.services.presence_validation_service import PresenceValidationService
 from fastapi import Request
 from httpx import AsyncClient, Response
 from sqlalchemy import delete, func, select, text, update
@@ -1854,6 +1855,89 @@ async def test_every_users_reference_of_a_locked_table_is_in_the_lock_plan() -> 
         ("presence_registrations", "user_id", "c"),  # participant account
         ("presence_sessions", "user_id", "c"),  # participant account
     ]
+
+
+# ------------------------ replay after the key violation (review of 19b7f6c7, P2 #2)
+
+
+_REPLAY_CHANGES = {
+    "authorized": None,
+    "assignment_revoked": (
+        "UPDATE presence_agent_assignments SET status = 'revoked' WHERE agent_user_id = :u"
+    ),
+    "agent_deleted": "DELETE FROM users WHERE id = :u",
+}
+
+
+@pytest.mark.parametrize("change", sorted(_REPLAY_CHANGES))
+async def test_replay_after_a_key_violation_is_authorised_again(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+) -> None:
+    """The losing request of a same-key race replays in a NEW transaction: the agent
+    account and the assignment are checked again before the operation is read back.
+
+    The race is made deterministic: the first lookup of the operation is hidden (as if
+    the winner had not committed yet), so the loser's insert hits the key; the change is
+    committed between its rollback and the replay."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    key = uuid.uuid4()
+    first = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    assert first.status_code == 201, first.text
+
+    original_get = PresenceValidationRepository.get_operation
+    hidden: list[int] = []
+
+    async def _get_operation_hidden_once(
+        self: PresenceValidationRepository,
+        agent_user_id: uuid.UUID,
+        client_operation_id: uuid.UUID,
+        *,
+        campaign_id: uuid.UUID | None = None,
+    ) -> Any:
+        if not hidden:
+            hidden.append(1)
+            return None
+        return await original_get(self, agent_user_id, client_operation_id, campaign_id=campaign_id)
+
+    original_replay = PresenceValidationService._replay_committed
+    replays: list[int] = []
+
+    async def _replay_after_a_change(
+        self: PresenceValidationService,
+        campaign_id: uuid.UUID,
+        agent_user_id: uuid.UUID,
+        client_operation_id: uuid.UUID,
+        fingerprint: str,
+    ) -> Any:
+        replays.append(1)
+        statement = _REPLAY_CHANGES[change]
+        if statement is not None:
+            async with _factory()() as admin:
+                await admin.execute(text(statement), {"u": agent_user_id})
+                await admin.commit()
+        return await original_replay(
+            self, campaign_id, agent_user_id, client_operation_id, fingerprint
+        )
+
+    monkeypatch.setattr(PresenceValidationRepository, "get_operation", _get_operation_hidden_once)
+    monkeypatch.setattr(PresenceValidationService, "_replay_committed", _replay_after_a_change)
+    second = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+
+    assert replays == [1]  # the key-violation path was taken
+    if change == "authorized":
+        assert second.status_code == 201, second.text
+        assert second.json() == {**first.json(), "replayed": True}
+    elif change == "assignment_revoked":
+        assert (second.status_code, second.json()["code"]) == (403, "PRESENCE_AGENT_NOT_ASSIGNED")
+    else:
+        assert (second.status_code, second.json()["code"]) == (401, "UNAUTHORIZED")
+    # No additional write: still the first operation and its presence only.
+    (operation,) = await _operations(s.campaign_id)
+    assert str(operation.id) == first.json()["operation_id"]
+    assert len(await _presences(s.campaign_id)) == 1
 
 
 # ------------------------------------------------------------ lock order (E1)
