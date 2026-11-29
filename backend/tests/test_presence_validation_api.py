@@ -1781,11 +1781,20 @@ async def test_a_reference_changed_during_the_discovery_restarts_the_attempt(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The registration editor changes between the unlocked discovery and the locks:
-    the new account was not locked first, so the attempt restarts and locks it."""
+    the new account was not locked first, so the attempt restarts and locks it.
+
+    The restart is proven by the discovery reads themselves (one per attempt), not only
+    by the log line: Alembic's ``fileConfig`` (migration tests) disables the loggers that
+    already exist, so the log assertion needs them re-enabled, as the other log tests do.
+    """
+    for name, candidate in list(logging.root.manager.loggerDict.items()):
+        if (name == "app" or name.startswith("app.")) and isinstance(candidate, logging.Logger):
+            monkeypatch.setattr(candidate, "disabled", False)
     s = await _scenario(auth_client, rbac_user_factory)
     late_editor = await rbac_user_factory()
     original = PresenceValidationRepository.registration_state
     edits: list[int] = []
+    discoveries: list[int] = []
 
     async def _registration_state_with_a_late_edit(
         self: PresenceValidationRepository,
@@ -1795,6 +1804,8 @@ async def test_a_reference_changed_during_the_discovery_restarts_the_attempt(
         lock: bool,
     ) -> Any:
         result = await original(self, campaign_id, user_id, lock=lock)
+        if not lock:
+            discoveries.append(1)
         if not lock and not edits:
             edits.append(1)
             async with _factory()() as staff:
@@ -1814,6 +1825,7 @@ async def test_a_reference_changed_during_the_discovery_restarts_the_attempt(
     with caplog.at_level(logging.WARNING, logger="app.services.presence_validation_service"):
         response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
     assert response.status_code == 201, response.text
+    assert len(discoveries) == 2  # exactly one restart: one discovery per attempt
     assert caplog.text.count("presence_confirmation_lock_plan_restart") == 1
     assert len(await _presences(s.campaign_id)) == 1
     assert len(await _operations(s.campaign_id)) == 1
