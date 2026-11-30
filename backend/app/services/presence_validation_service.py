@@ -16,7 +16,8 @@ an unlocked read is taken again under the locks.
 3. every lock, accounts first: participant user, referenced users (``FOR SHARE``) ->
    assignment (``FOR SHARE``, ``403`` if revoked) -> campaign (``FOR SHARE``) ->
    Passport (``FOR UPDATE``) -> session re-read (``FOR UPDATE``) -> registration
-   (``FOR SHARE``); a reference that changed since the discovery restarts the attempt;
+   (``FOR SHARE``); a reference that changed since the discovery restarts the attempt,
+   at most twice, then ``503 PRESENCE_CONFIRMATION_BUSY`` (nothing written);
 4. T1, one ``clock_timestamp()`` read behind every lock wait, then on that clock:
    campaign status and window -> session gone, purged by 01B (``INVALID``) ->
    self-validation -> expired (``EXPIRED``) -> Passport and account active ->
@@ -91,9 +92,10 @@ logger = logging.getLogger(__name__)
 #: lock were bypassed; one retry turns it into ``already_processed``.
 _MAX_PRESENCE_RACE_RETRIES = 1
 #: Restarts when an account reference of a locked row changed since the discovery (a
-#: staff edit racing the confirmation). Past this bound the attempt proceeds without the
-#: check: only a deletion of that new account, racing as well, could still deadlock, and
-#: PostgreSQL would then abort one transaction.
+#: staff edit racing the confirmation). Every attempt is verified; when the plan still
+#: changes after this many restarts, the transaction is rolled back and the request is
+#: refused with a retryable ``503`` (CTO decision on 466f9360): no operation, no
+#: consumption, so the client retries with the same ``client_operation_id``.
 _MAX_LOCK_PLAN_RESTARTS = 2
 
 
@@ -316,11 +318,17 @@ class PresenceValidationService:
                     body.client_operation_id,
                     digest,
                     fingerprint,
-                    verify_lock_plan=lock_plan_restarts < _MAX_LOCK_PLAN_RESTARTS,
                 )
             except _LockPlanChanged:
                 # Raised before any write: the rollback only releases the locks.
                 await self._session.rollback()
+                if lock_plan_restarts >= _MAX_LOCK_PLAN_RESTARTS:
+                    logger.warning(
+                        "presence_confirmation_lock_plan_unstable agent_id=%s campaign_id=%s",
+                        agent_user_id,
+                        campaign_id,
+                    )
+                    raise presence_error(PresenceErrorCode.CONFIRMATION_BUSY) from None
                 lock_plan_restarts += 1
                 logger.warning(
                     "presence_confirmation_lock_plan_restart agent_id=%s campaign_id=%s restart=%s",
@@ -361,8 +369,6 @@ class PresenceValidationService:
         client_operation_id: uuid.UUID,
         digest: CredentialDigest,
         fingerprint: str,
-        *,
-        verify_lock_plan: bool,
     ) -> tuple[int, ConfirmationResponse]:
         repo = self._repo
         # 1. The agent account FIRST (A1, option C): its authentication may be stale now.
@@ -372,11 +378,11 @@ class PresenceValidationService:
         # every decision below is taken again under the locks.
         seen_assignment = await repo.assignment_state(campaign_id, agent_user_id, lock=False)
         if seen_assignment is None or not seen_assignment.active:
-            # 403 before any credential lookup (E7), confirmed under the lock. If it is
-            # active by now, its lock is held before the participant's: restart.
+            # 403 before any credential lookup (E7), confirmed under the lock; this is
+            # the first check of EVERY attempt, restarts included. If it is active by
+            # now, its lock is held before the participant's: restart.
             await self._lock_assignment(campaign_id, agent_user_id)
-            if verify_lock_plan:
-                raise _LockPlanChanged
+            raise _LockPlanChanged
 
         existing = await repo.get_operation(agent_user_id, client_operation_id)
         if existing is not None:
@@ -403,8 +409,7 @@ class PresenceValidationService:
             code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id)
             if code is not None:
                 raise await reject(code, None)
-            if verify_lock_plan:
-                raise _LockPlanChanged  # reopened meanwhile: restart with the full plan
+            raise _LockPlanChanged  # reopened meanwhile: restart with the full plan
 
         ref = await repo.find_session(digest)
         if ref is None:
@@ -414,12 +419,14 @@ class PresenceValidationService:
         seen_registration = await repo.registration_state(campaign_id, ref.user_id, lock=False)
         referenced = _referenced_accounts(
             seen_window.created_by_user_id,
-            # None only past the restart bound, when a reactivation raced the discovery.
-            seen_assignment.changed_by_user_id if seen_assignment is not None else None,
+            seen_assignment.changed_by_user_id,
             seen_registration.changed_by_user_id if seen_registration is not None else None,
         ) - {agent_user_id, ref.user_id}
 
         # 3. Every lock, accounts first (parent -> child, as a users deletion cascade).
+        # The assignment is re-checked under its lock: one revoked since the discovery
+        # gives the same fixed 403, nothing written and nothing of the session in it
+        # (E7 nuance, accepted by the CTO for a concurrent revocation).
         account = await repo.participant_account(ref.user_id, lock=True)
         await repo.lock_accounts(referenced)
         assignment = await self._lock_assignment(campaign_id, agent_user_id)
@@ -429,14 +436,13 @@ class PresenceValidationService:
         passport = await repo.passport_state(ref.passport_id, lock=True)
         state = await repo.session_state(ref.id, lock=True)
         registration = await repo.registration_state(campaign_id, ref.user_id, lock=True)
-        if verify_lock_plan:
-            now_referenced = _referenced_accounts(
-                window.created_by_user_id,
-                assignment.changed_by_user_id,
-                registration.changed_by_user_id if registration is not None else None,
-            )
-            if not now_referenced <= referenced | {agent_user_id, ref.user_id}:
-                raise _LockPlanChanged  # an account reference changed: lock it first
+        now_referenced = _referenced_accounts(
+            window.created_by_user_id,
+            assignment.changed_by_user_id,
+            registration.changed_by_user_id if registration is not None else None,
+        )
+        if not now_referenced <= referenced | {agent_user_id, ref.user_id}:
+            raise _LockPlanChanged  # an account reference changed: lock it first
         # 4. T1, read after the LAST lock: any wait above is behind this instant (P1).
         now = await repo.clock_now()
 

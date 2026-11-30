@@ -17,7 +17,8 @@ changed_by_user_id``, ``presence_registrations.changed_by_user_id``, migration 0
 Locking every referenced account first follows that parent -> child order, so no
 deletion can deadlock with a confirmation; a suspension or a deletion request (``UPDATE
 users``) is serialised with it. The references are re-read under the locks: one that
-changed meanwhile restarts the attempt (``lock plan``). No session row is ever locked
+changed meanwhile restarts the attempt (``lock plan``), at most twice before a
+retryable ``503`` with nothing written. No session row is ever locked
 before its Passport, as in the 01B issuance (Passport, then sessions).
 
 Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is

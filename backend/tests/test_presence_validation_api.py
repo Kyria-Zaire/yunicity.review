@@ -1831,6 +1831,96 @@ async def test_a_reference_changed_during_the_discovery_restarts_the_attempt(
     assert len(await _operations(s.campaign_id)) == 1
 
 
+# ---------- unstable lock plan (CTO decision on 466f9360)
+
+
+def _enable_app_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Alembic's ``fileConfig`` (migration tests) disables the loggers that exist."""
+    for name, candidate in list(logging.root.manager.loggerDict.items()):
+        if (name == "app" or name.startswith("app.")) and isinstance(candidate, logging.Logger):
+            monkeypatch.setattr(candidate, "disabled", False)
+
+
+def _edit_the_registration_after_each_discovery(
+    monkeypatch: pytest.MonkeyPatch,
+    campaign_id: uuid.UUID,
+    editors: list[AuthenticatedUser],
+) -> list[int]:
+    """Commit a new registration editor right after each unlocked discovery read, one
+    per attempt, so that each attempt finds a reference it did not lock first. Returns
+    the discovery counter."""
+    original = PresenceValidationRepository.registration_state
+    discoveries: list[int] = []
+
+    async def _registration_state_then_edit(
+        self: PresenceValidationRepository,
+        campaign_id_: uuid.UUID,
+        user_id: uuid.UUID,
+        *,
+        lock: bool,
+    ) -> Any:
+        result = await original(self, campaign_id_, user_id, lock=lock)
+        if not lock:
+            editor = editors[len(discoveries)]
+            discoveries.append(1)
+            async with _factory()() as staff:
+                await staff.execute(
+                    text(
+                        "UPDATE presence_registrations SET changed_by_user_id = :u "
+                        "WHERE campaign_id = :c"
+                    ),
+                    {"u": editor.user_id, "c": campaign_id},
+                )
+                await staff.commit()
+        return result
+
+    monkeypatch.setattr(
+        PresenceValidationRepository, "registration_state", _registration_state_then_edit
+    )
+    return discoveries
+
+
+async def test_a_lock_plan_still_changing_after_two_restarts_gives_a_retryable_503(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Every attempt verifies its lock plan. A reference that still changes after the
+    second restart rolls the transaction back and gives ``503
+    PRESENCE_CONFIRMATION_BUSY``: no operation, no presence, no consumption. The SAME
+    ``client_operation_id`` then succeeds once the references are stable."""
+    _enable_app_loggers(monkeypatch)
+    s = await _scenario(auth_client, rbac_user_factory)
+    editors = [await rbac_user_factory() for _ in range(3)]
+    discoveries = _edit_the_registration_after_each_discovery(monkeypatch, s.campaign_id, editors)
+    key = uuid.uuid4()
+    effects = await _effect_counts()
+
+    with caplog.at_level(logging.WARNING, logger="app.services.presence_validation_service"):
+        response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+
+    assert response.status_code == 503, response.text
+    assert response.json() == {
+        "detail": "Validation momentanément impossible. Réessayez dans un instant.",
+        "code": "PRESENCE_CONFIRMATION_BUSY",
+        "errors": [],
+    }
+    assert len(discoveries) == 3  # initial attempt + 2 restarts, each one verified
+    assert caplog.text.count("presence_confirmation_lock_plan_restart") == 2
+    assert caplog.text.count("presence_confirmation_lock_plan_unstable") == 1
+    await _assert_nothing_written(s)
+    assert await _effect_counts() == effects
+
+    monkeypatch.undo()  # references stable again
+    retried = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued), key)
+    assert retried.status_code == 201, retried.text
+    assert retried.json()["replayed"] is False
+    (operation,) = await _operations(s.campaign_id)
+    assert (operation.client_operation_id, operation.result) == (key, "posted")
+    assert len(await _presences(s.campaign_id)) == 1
+
+
 async def test_every_users_reference_of_a_locked_table_is_in_the_lock_plan() -> None:
     """Guard: the lock plan covers each foreign key to ``users`` of the tables a
     confirmation locks. A new reference must be added to the plan (and to this list)."""

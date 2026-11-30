@@ -141,6 +141,7 @@ class PresenceErrorCode(StrEnum):
     CREDENTIAL_USED = "PRESENCE_CREDENTIAL_USED"
     IDEMPOTENCY_KEY_REUSED = "IDEMPOTENCY_KEY_REUSED"
     OPERATION_NOT_FOUND = "PRESENCE_OPERATION_NOT_FOUND"
+    CONFIRMATION_BUSY = "PRESENCE_CONFIRMATION_BUSY"
 
 
 #: HTTP status and user-facing message of every code (PRD § 6). A stored rejection is
@@ -179,11 +180,16 @@ PRESENCE_ERROR_RESPONSES: dict[str, tuple[int, str]] = {
         "Cet identifiant d'opération a déjà servi pour une autre demande.",
     ),
     PresenceErrorCode.OPERATION_NOT_FOUND: (404, "Opération introuvable."),
+    # Retryable with the SAME client_operation_id: nothing was written (PRD § 6).
+    PresenceErrorCode.CONFIRMATION_BUSY: (
+        503,
+        "Validation momentanément impossible. Réessayez dans un instant.",
+    ),
 }
 
 #: Business refusals of a confirmation stored as a ``rejected`` operation (E3). Any
 #: other refusal (authentication, assignment, rate limit, Redis, key reuse, malformed
-#: body) leaves no operation row.
+#: body, unstable lock plan) leaves no operation row.
 PRESENCE_PERSISTED_REJECTIONS: frozenset[str] = frozenset(
     {
         PresenceErrorCode.CAMPAIGN_NOT_OPEN,
