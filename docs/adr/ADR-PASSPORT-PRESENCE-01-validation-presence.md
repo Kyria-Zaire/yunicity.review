@@ -271,32 +271,37 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
   `presence_operations`. Une `IntegrityError` déclenche une relecture dans une nouvelle
   transaction (`already_processed` ou rejeu), jamais une seconde écriture.
 - **Ordre des verrous réellement implémenté (amendement CTO E1 de 01C ; compléments
-  après les revues de `e824f6bb`, `ab596b53` et `19b7f6c7`)**, identique pour toute
-  confirmation. Principe : **tout compte `users` référencé par une ligne que la
-  confirmation verrouille est verrouillé avant cette ligne** ; une décision prise sur une
-  lecture sans verrou est reprise sous les verrous.
+  après les revues de `e824f6bb`, `ab596b53`, `19b7f6c7` et `c886f870`)**, identique
+  pour toute confirmation. Principe du **plan de verrous**, sur **tous** les chemins,
+  refus anticipés et rejeux compris : **tout compte `users` référencé par une ligne que
+  la confirmation verrouille est verrouillé avant cette ligne**, et **chaque ligne est
+  vérifiée dès l'obtention de son verrou, avant l'attente du verrou suivant** ; une
+  décision prise sur une lecture sans verrou est reprise sous les verrous.
   1. compte de l'agent (`users`, `FOR SHARE`) et revérification de sa disponibilité ;
   2. découverte **sans verrou** :
-     - affectation : inactive → confirmée sous son verrou, puis `403` avant toute
-       recherche de l'identifiant ;
-     - opération existante : rejeu sous le verrou de l'affectation, ou `409` ;
+     - affectation : inactive → auteur de sa dernière modification, puis affectation,
+       verrouillés : `403` avant toute recherche de l'identifiant ;
+     - opération existante : rejeu sous les mêmes deux verrous, ou `409` ;
      - statut et fenêtre de la campagne : refus décidé sous les verrous de l'affectation
-       et de la campagne, toujours sans recherche de l'identifiant ;
+       et de la campagne, pris après ceux de l'auteur de l'affectation et du créateur de
+       la campagne, toujours sans recherche de l'identifiant ;
      - recherche de la session par HMAC : inconnue → `INVALID` sous les mêmes verrous ;
      - comptes référencés par les lignes à verrouiller : créateur de la campagne
        (`created_by_user_id`), auteurs de la dernière modification de l'affectation et de
        l'inscription (`changed_by_user_id`) ;
   3. compte du participant (`users`, `FOR SHARE`) ;
   4. comptes référencés (`users`, `FOR SHARE`, en une requête triée par identifiant) ;
-  5. affectation (`FOR SHARE`), revérifiée : révoquée → `403`, sans écriture ;
-  6. campagne (`FOR SHARE`) ;
-  7. Passport (`FOR UPDATE`) ;
-  8. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ;
-  9. inscription (`FOR SHARE`) ;
-  10. vérification du plan de verrous, **à chaque tentative** : une référence de compte
-      relue sous verrou qui n'a pas été verrouillée avant sa ligne (modification staff
-      concurrente) fait **recommencer** la tentative, sans aucune écriture ; au plus
-      deux redémarrages, puis `503 PRESENCE_CONFIRMATION_BUSY` ;
+  5. affectation (`FOR SHARE`), revérifiée : révoquée → `403`, sans écriture ; sinon,
+     son auteur doit appartenir au plan ;
+  6. campagne (`FOR SHARE`) ; son créateur doit appartenir au plan ;
+  7. Passport (`FOR UPDATE`) ; son titulaire doit appartenir au plan ;
+  8. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ; son titulaire
+     doit appartenir au plan ;
+  9. inscription (`FOR SHARE`) ; son auteur doit appartenir au plan ;
+  10. aux étapes 5 à 9, une référence hors du plan (modification staff concurrente) fait
+      **recommencer** la tentative **aussitôt**, sans attendre le verrou suivant et sans
+      aucune écriture ; au plus deux redémarrages, puis `503
+      PRESENCE_CONFIRMATION_BUSY` ;
   11. T1 : une lecture de `clock_timestamp()`, puis toutes les décisions ;
   12. T2 : consommation atomique au moment de l'écriture.
   - **Pourquoi** (revue de `19b7f6c7`, migration 0067) : une suppression définitive
@@ -311,6 +316,18 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
     les comptes référencés, avant l'affectation et la campagne. L'affectation reste
     contrôlée **avant toute recherche de session** (lecture sans verrou, refus confirmé
     sous verrou) et revérifiée sous verrou avant toute écriture.
+  - **Plan de verrous sur tous les chemins** (revue de `c886f870`) : les refus
+    anticipés (affectation inactive, campagne fermée ou hors fenêtre, identifiant
+    inconnu) et les rejeux (opération existante, rejeu après un conflit d'unicité)
+    verrouillent eux aussi les comptes référencés avant l'affectation et la campagne.
+    Chaque ligne est vérifiée dès l'obtention de son verrou : la tentative ne garde
+    jamais une ligne dont un compte référencé n'est pas verrouillé pendant qu'elle
+    attend le verrou suivant. Le rejeu après un conflit d'unicité suit la même boucle
+    de tentatives, donc la même limite de deux redémarrages.
+  - **Priorité du `403`** : une affectation révoquée sous son verrou donne `403` avant
+    la vérification de son auteur. Ce refus n'écrit rien et n'attend aucun autre verrou ;
+    il ne provoque donc aucun redémarrage et garde sa priorité, même à la dernière
+    tentative (décision CTO sur `466f9360`).
   - **Garde** : un test lit le catalogue PostgreSQL. Toute nouvelle clé étrangère vers
     `users` d'une table verrouillée le fait échouer, et oblige à l'ajouter au plan.
   - **Limite des redémarrages** (décision CTO sur `466f9360`) : 2. Chaque tentative
@@ -347,8 +364,8 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
     les contraintes uniques restent un filet de sécurité.
   - **Rejeu après un conflit d'unicité de la clé** (revue de `19b7f6c7`) : il a lieu dans
     une **nouvelle** transaction, la précédente ayant libéré ses verrous. Le compte de
-    l'agent puis l'affectation sont donc revérifiés sous verrou avant de relire
-    l'opération. Résultat : rejeu idempotent pour un agent autorisé, `403` si
+    l'agent, l'auteur de l'affectation puis l'affectation sont donc revérifiés sous
+    verrou (plan de verrous) avant de relire l'opération. Résultat : rejeu idempotent pour un agent autorisé, `403` si
     l'affectation a été révoquée, `401` si le compte a été supprimé, sans écriture.
   - Audit du 2026-11-28 : aucun flux de l'application ne verrouille `users` puis une ligne
     de présence ou de Passport. Les flux suivants ne verrouillent que `users` et des tables
@@ -424,6 +441,7 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **E** rejeu après conflit d'unicité sans nouvelle autorisation (revue de `19b7f6c7`) | verrous libérés par le rollback, puis relecture de l'opération : affectation révoquée ou compte supprimé entre-temps (`500` si le compte avait disparu) | compte de l'agent puis affectation revérifiés sous verrou dans la nouvelle transaction (§ 7) | rejeu autorisé, affectation révoquée (`403`), compte supprimé (`401`), sans écriture |
 | **D** plan de verrous instable (décision CTO sur `466f9360`) | modifications staff répétées des références de compte pendant une même confirmation | chaque tentative vérifie son plan ; au-delà de deux redémarrages : rollback et `503 PRESENCE_CONFIRMATION_BUSY`, réessayable avec la même clé ; plus aucune tentative non vérifiée (§ 7) | limite atteinte : `503`, zéro présence, zéro opération, zéro consommation, puis succès avec la même clé |
 | **I** oracle par révocation concurrente (nuance E7 acceptée, décision CTO sur `466f9360`) | affectation révoquée entre le contrôle initial et le verrou de l'affectation : la session a été recherchée en interne | revérification sous verrou : `403` fixe identique à celui d'un agent non affecté, sans écriture ; affectation déjà inactive → `403` avant toute recherche, à chaque tentative (§ 7) | révocation après la recherche ; révocation avant la première, la deuxième et la troisième tentative (aucune recherche dans la tentative refusée) |
+| **D** ligne tenue pendant une attente de verrou alors qu'un compte qu'elle référence n'est pas verrouillé (revue de `c886f870`) | refus anticipés et rejeux verrouillant l'affectation et la campagne sans leurs comptes référencés ; référence modifiée détectée seulement après le dernier verrou | plan de verrous sur tous les chemins ; chaque ligne vérifiée dès son verrou, redémarrage avant l'attente suivante ; `403` d'une affectation révoquée prioritaire (§ 7) | suppression de l'auteur en cours pendant un refus anticipé ou un rejeu (attente sur son compte, puis réponse inchangée) ; référence modifiée sur l'affectation ou la campagne, verrou suivant tenu (redémarrage déjà fait au moment de l'attente) ; révocation par un nouvel auteur → `403` sans redémarrage |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -491,3 +509,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-28 | Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; A1, option C : compte de l'agent `FOR SHARE` et revérifié avant l'affectation, ordre complet en dix étapes (§ 7) ; risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-29 | Revue CTO de `19b7f6c7` (deux P2, GO de correction locale). Ordre réellement implémenté (§ 7) : découverte sans verrou, puis tous les comptes référencés avant leurs lignes, vérification du plan de verrous avec nouvelle tentative ; rejeu après conflit d'unicité réautorisé sous verrou. Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-30 | Décisions CTO sur `466f9360` : plan de verrous encore instable après deux redémarrages → rollback et `503 PRESENCE_CONFIRMATION_BUSY`, réessayable avec la même clé ; plus de tentative non vérifiée. Nuance E7 consignée pour une révocation concurrente (§ 5, § 7). Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
+| 2026-11-30 | Revue de `c886f870` : plan de verrous appliqué aux refus anticipés et aux rejeux ; chaque ligne vérifiée dès son verrou, avant l'attente du verrou suivant ; `403` d'une affectation révoquée prioritaire (§ 7). Un risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |

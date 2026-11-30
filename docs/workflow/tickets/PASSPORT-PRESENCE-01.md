@@ -186,8 +186,10 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
     (affectation contrôlée avant toute recherche de session) → compte du participant →
     comptes référencés par les lignes à verrouiller → affectation → campagne → Passport
     `FOR UPDATE` → session relue `FOR UPDATE` → inscription ; tout compte référencé
-    verrouillé avant sa ligne ; référence modifiée → nouvelle tentative, chacune
-    vérifiée ; au-delà de deux redémarrages, rollback et `503
+    verrouillé avant sa ligne, sur tous les chemins (refus anticipés et rejeux compris,
+    revue de `c886f870`) ; chaque ligne vérifiée dès son verrou, référence modifiée →
+    nouvelle tentative avant l'attente du verrou suivant ; `403` d'une affectation
+    révoquée prioritaire ; au-delà de deux redémarrages, rollback et `503
     PRESENCE_CONFIRMATION_BUSY` réessayable avec la même clé (décision du
     2026-11-30) ; aucune session verrouillée avant le Passport ;
   - nuance E7 : affectation déjà inactive → `403` avant toute recherche, à chaque
@@ -249,6 +251,7 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-29 | Revue CTO de `19b7f6c7` : deux P2 (ordre des verrous pour les comptes référencés en `SET NULL` ; autorisation du rejeu après le conflit d'unicité). GO de correction locale (texte ci-dessous). ADR § 7 mis à jour avec l'ordre réellement implémenté. Ni suite Linux, ni gitleaks, ni push, ni PR. |
 | 2026-11-29 | Corrections sur `466f9360` (4 commits depuis `19b7f6c7`) : domaine présence 340 passed, mutations M1–M25 tuées. Pièces v4 préparées pour la revue. |
 | 2026-11-30 | Décisions CTO sur `466f9360` (texte ci-dessous) : `503 PRESENCE_CONFIRMATION_BUSY` au-delà de deux redémarrages, nuance E7 consignée (ADR § 5, § 7, § 9 ; PRD § 6). GO local ; ni suite Linux, ni gitleaks, ni publication. |
+| 2026-11-30 | Corrections sur `c886f870` : domaine présence 345 passed, mutations M1–M29 tuées ; pièces v5 transmises en ZIP. Bilan v5 accepté sur le fond par le CTO ; `503 PRESENCE_CONFIRMATION_BUSY` et réessai avec la même clé retenus pour `YUNIMOBILE-0015C`. Revue du diff de `c886f870` : plan de verrous à appliquer aux refus anticipés, chaque référence vérifiée dès le verrou de sa ligne (texte ci-dessous). GO Linux et gitleaks en attente de la revue. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -344,6 +347,29 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### Demande après la revue de `c886f870` (2026-11-30) — mot pour mot
+
+« applique le plan de verrous aussi aux refus anticipés et vérifie chaque référence dès
+l’acquisition du verrou de sa ligne, avant d’attendre le suivant. Ajoute des tests
+PostgreSQL ciblés pour les deux chemins, en conservant les réponses 403 attendues et
+l’absence de consommation en cas d’échec. Fige ensuite le nouveau SHA pour la revue. »
+
+Application (ADR § 7) :
+
+- refus anticipés (affectation inactive, campagne fermée ou hors fenêtre, identifiant
+  inconnu) : auteur de l'affectation et créateur de la campagne verrouillés avant ces
+  lignes ;
+- même règle pour les rejeux (opération existante, rejeu après un conflit d'unicité),
+  qui verrouillent aussi l'affectation : le principe « tout compte référencé avant sa
+  ligne » couvre tous les chemins. Le rejeu après un conflit d'unicité passe par la
+  boucle de tentatives, donc par la même limite ;
+- chaque ligne verrouillée (affectation, campagne, Passport, session, inscription) est
+  vérifiée aussitôt ; une référence hors du plan relance la tentative avant l'attente du
+  verrou suivant ;
+- une affectation révoquée sous son verrou donne `403` avant la vérification de son
+  auteur : ce refus n'écrit rien et n'attend aucun autre verrou. Il garde ainsi sa
+  priorité à la dernière tentative, comme l'a confirmé le CTO dans son bilan de la v5.
 
 ### GO local après la revue de `466f9360` (2026-11-30) — mot pour mot
 
