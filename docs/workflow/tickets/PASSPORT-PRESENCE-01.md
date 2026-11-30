@@ -186,8 +186,12 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
     (affectation contrôlée avant toute recherche de session) → compte du participant →
     comptes référencés par les lignes à verrouiller → affectation → campagne → Passport
     `FOR UPDATE` → session relue `FOR UPDATE` → inscription ; tout compte référencé
-    verrouillé avant sa ligne ; référence modifiée → nouvelle tentative ; aucune session
-    verrouillée avant le Passport ;
+    verrouillé avant sa ligne ; référence modifiée → nouvelle tentative, chacune
+    vérifiée ; au-delà de deux redémarrages, rollback et `503
+    PRESENCE_CONFIRMATION_BUSY` réessayable avec la même clé (décision du
+    2026-11-30) ; aucune session verrouillée avant le Passport ;
+  - nuance E7 : affectation déjà inactive → `403` avant toute recherche, à chaque
+    tentative ; révocation concurrente → même `403` fixe sous verrou, sans écriture ;
   - rejeu après un conflit d'unicité réautorisé sous verrou (compte de l'agent puis
     affectation) ;
   - une seule lecture de `clock_timestamp()` après le dernier verrou, sur laquelle
@@ -243,6 +247,8 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | Corrections P1 (`fcd8a64d`), P2 (`6a96e598`) et preuves (`ab596b53`) : domaine présence 322 passed, mutations M1–M17 tuées. Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; constat A1 (suppression définitive de l'agent pendant sa confirmation : interblocage), **option C** retenue (texte ci-dessous). `ab596b53` n'est plus le SHA définitif. Ni suite Linux, ni gitleaks, ni push, ni PR. |
 | 2026-11-28 | Correction A1 option C (`19b7f6c7`) : domaine présence 329 passed, mutations M1–M20 tuées. Pièces v3 préparées pour la revue. |
 | 2026-11-29 | Revue CTO de `19b7f6c7` : deux P2 (ordre des verrous pour les comptes référencés en `SET NULL` ; autorisation du rejeu après le conflit d'unicité). GO de correction locale (texte ci-dessous). ADR § 7 mis à jour avec l'ordre réellement implémenté. Ni suite Linux, ni gitleaks, ni push, ni PR. |
+| 2026-11-29 | Corrections sur `466f9360` (4 commits depuis `19b7f6c7`) : domaine présence 340 passed, mutations M1–M25 tuées. Pièces v4 préparées pour la revue. |
+| 2026-11-30 | Décisions CTO sur `466f9360` (texte ci-dessous) : `503 PRESENCE_CONFIRMATION_BUSY` au-delà de deux redémarrages, nuance E7 consignée (ADR § 5, § 7, § 9 ; PRD § 6). GO local ; ni suite Linux, ni gitleaks, ni publication. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -338,6 +344,40 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### GO local après la revue de `466f9360` (2026-11-30) — mot pour mot
+
+« GO local sur PASSPORT-PRESENCE-01C, depuis 466f9360. Remplace la tentative non vérifiée
+après deux redémarrages par un rollback et une 503 réessayable. Documente le code et la
+réutilisation de la même clé d’idempotence. Ajoute un test déterministe qui atteint la
+limite et vérifie zéro présence, zéro opération et zéro consommation.
+
+Consigne la nuance E7 dans l’ADR et le PRD. Couvre l’affectation déjà inactive au contrôle
+initial, la révocation pendant la confirmation et la révocation avant une nouvelle
+tentative. Garde les garanties du rejeu après conflit d’unicité, de T1 et de T2.
+
+Rejoue les tests ciblés, la suite présence, Ruff, mypy strict et git diff --check. Fournis
+le nouveau SHA, le delta depuis 19b7f6c7, le rapport actualisé et le manifeste SHA-256. La
+suite Linux, Gitleaks et la publication restent hors de ce GO. »
+
+Décisions détaillées transmises avec ce GO, mot pour mot :
+
+« 1. Arrêter la confirmation si les références ne se stabilisent pas. Garde la limite de
+deux redémarrages. Si une référence change encore, annule la transaction et renvoie une
+503 réessayable, sans enregistrer d’opération ni consommer la session. Réutilise un code
+existant s’il décrit ce cas. Sinon, je recommande d’autoriser un code dédié, documenté
+dans le PRD. Le client doit pouvoir réessayer avec la même clé d’idempotence.
+
+2. Accepter la nuance E7 pour une révocation concurrente. Une affectation déjà inactive au
+contrôle initial doit toujours donner 403 avant toute recherche de session. Si elle est
+révoquée pendant la requête, j’accepte la lecture interne issue du contrôle initial, à
+condition que la revérification sous verrou renvoie 403, sans donnée de session dans la
+réponse ni écriture. Documente cette distinction dans l’ADR et le PRD, et vérifie qu’elle
+s’applique aussi après chaque redémarrage. »
+
+Application : aucun code existant ne décrit ce cas (`RATE_LIMIT_BACKEND_UNAVAILABLE` :
+Redis indisponible ; `PRESENCE_SESSION_UNAVAILABLE` : émission 01B). Code dédié `503
+PRESENCE_CONFIRMATION_BUSY`, documenté au PRD § 6.
 
 ### GO de correction locale après la revue de `19b7f6c7` (2026-11-29) — mot pour mot
 

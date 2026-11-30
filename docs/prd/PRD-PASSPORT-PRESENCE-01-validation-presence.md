@@ -189,6 +189,13 @@ Règles communes aux routes agent (arbitrages CTO E1 à E12 et règle C5 de 01C,
   les journaux, et sans opération enregistrée.
 - Campagne inconnue ou agent non affecté (ou révoqué) → même `403
   PRESENCE_AGENT_NOT_ASSIGNED`, sans lecture de l'identifiant ni écriture (E7, E12).
+  - Affectation déjà inactive au contrôle initial : `403` **avant** toute recherche
+    de l'identifiant, y compris au début de chaque nouvelle tentative interne de la
+    confirmation.
+  - Affectation révoquée **pendant** la confirmation (nuance E7 acceptée par le CTO,
+    2026-11-30) : l'identifiant a pu être recherché en interne ; la revérification
+    sous verrou renvoie le même `403` fixe, sans aucune donnée de session dans la
+    réponse et sans écriture.
 - Compte participant indisponible ou Passport non actif → `PASSPORT_NOT_ACTIVE` (E8).
 - Format d'erreur Yunicity conservé (E4) : `{ "detail", "code", "errors", … }` ; les
   métadonnées `operation_id` et `replayed` sont ajoutées au même niveau pour un refus
@@ -276,6 +283,13 @@ Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "m
   course sur la même clé : compte supprimé → `401 UNAUTHORIZED`, compte suspendu ou en
   suppression → `403` (codes de l'authentification), affectation révoquée → `403
   PRESENCE_AGENT_NOT_ASSIGNED`. Aucune écriture dans ces cas.
+- `503 PRESENCE_CONFIRMATION_BUSY` (décision CTO du 2026-11-30) : des modifications
+  staff concurrentes ont empêché de stabiliser la confirmation après deux nouvelles
+  tentatives internes. Corps `{ "detail", "code", "errors" }`, sans
+  `operation_id` : **rien n'est enregistré** (aucune opération, aucune présence) et
+  l'identifiant n'est **pas consommé**. Le client **réessaie avec la même
+  `client_operation_id`** et le même identifiant : c'est une première demande pour le
+  serveur. Pas d'en-tête `Retry-After` (le format d'erreur global n'est pas modifié).
 - Une session expirée encore présente renvoie `410 PRESENCE_CREDENTIAL_EXPIRED` ; déjà
   purgée par l'émission 01B, `422 PRESENCE_CREDENTIAL_INVALID`. Le client traite les deux
   par un nouveau scan (E2).
@@ -331,6 +345,7 @@ révoqué sans relecture) est à reporter dans `YUNIMOBILE-0015C`.
 | `ACCOUNT_PENDING_DELETION` (existant, authentification) | 403 |
 | `RATE_LIMIT_BACKEND_UNAVAILABLE` (existant) | 503 |
 | `PRESENCE_SESSION_UNAVAILABLE` | 503 |
+| `PRESENCE_CONFIRMATION_BUSY` (confirmation, réessayable avec la même clé) | 503 |
 
 `ORGANIZATION_NOT_FOUND` et `EVENT_NOT_FOUND` : création de campagne avec une organisation
 ou un événement inexistant. `USER_NOT_FOUND` : inscription, affectation ou `is_test` visant
@@ -417,6 +432,7 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-28 | Revue CTO de `e824f6bb` : O1 (erreurs aplaties) et O2 (initiale avec pseudonyme) confirmés, déjà décrits au § 6. Correction P1 : `validated_at` = instant de consommation, toujours dans la fenêtre (§ 6). Statut et phase **inchangés**. |
 | 2026-11-28 | Revue CTO de `ab596b53`, A1 option C : compte de l'agent revérifié sous verrou au début de la confirmation, avec les réponses de l'authentification et sans opération (§ 6). Statut et phase **inchangés**. |
 | 2026-11-29 | Revue CTO de `19b7f6c7` : un rejeu, y compris après une course sur la même clé, exige un agent autorisé au moment du rejeu (§ 6). Statut et phase **inchangés**. |
+| 2026-11-30 | Décisions CTO sur `466f9360` (§ 6) : code dédié `503 PRESENCE_CONFIRMATION_BUSY`, sans écriture, réessayable avec la même `client_operation_id` (aucun code existant ne décrit ce cas) ; nuance E7 pour une révocation concurrente. Statut et phase **inchangés**. |
 
 # 13. BMAD
 

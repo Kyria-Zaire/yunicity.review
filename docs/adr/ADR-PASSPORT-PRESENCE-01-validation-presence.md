@@ -214,7 +214,7 @@ Le jeton et le code **ne sont jamais stockés en clair** ; ils ne sont renvoyés
 |---|---|---|
 | Émettre une session | participant authentifié | Passport `active`, utilisateur actif |
 | Lister ses campagnes | agent | affectations `active` |
-| Résoudre / confirmer / relire une opération | agent | affectation `active` **vérifiée avant** la recherche de l'identifiant ; refus `403 PRESENCE_AGENT_NOT_ASSIGNED`, identique pour une campagne inconnue (E7 de 01C), sans lecture de l'identifiant ni écriture ; un agent révoqué ne relit plus ses opérations (E12) |
+| Résoudre / confirmer / relire une opération | agent | affectation `active` **vérifiée avant** la recherche de l'identifiant ; refus `403 PRESENCE_AGENT_NOT_ASSIGNED`, identique pour une campagne inconnue (E7 de 01C), sans lecture de l'identifiant ni écriture ; une révocation **concurrente** de la confirmation peut être vue après une recherche interne de la session, toujours avec ce `403` fixe et sans écriture (nuance E7, § 7) ; un agent révoqué ne relit plus ses opérations (E12) |
 | Auto-validation | — | `participant_user_id == agent_user_id` → `403 PRESENCE_SELF_VALIDATION_FORBIDDEN` (scan **et** code) |
 | Campagnes, inscriptions, affectations, `is_test` | staff (`moderation.manage` ou `system.admin`) | garde existante + audit `presence_admin_actions` |
 
@@ -293,9 +293,10 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
   7. Passport (`FOR UPDATE`) ;
   8. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ;
   9. inscription (`FOR SHARE`) ;
-  10. vérification du plan de verrous : une référence de compte relue sous verrou qui
-      n'a pas été verrouillée avant sa ligne (modification staff concurrente) fait
-      **recommencer** la tentative, sans aucune écriture ;
+  10. vérification du plan de verrous, **à chaque tentative** : une référence de compte
+      relue sous verrou qui n'a pas été verrouillée avant sa ligne (modification staff
+      concurrente) fait **recommencer** la tentative, sans aucune écriture ; au plus
+      deux redémarrages, puis `503 PRESENCE_CONFIRMATION_BUSY` ;
   11. T1 : une lecture de `clock_timestamp()`, puis toutes les décisions ;
   12. T2 : consommation atomique au moment de l'écriture.
   - **Pourquoi** (revue de `19b7f6c7`, migration 0067) : une suppression définitive
@@ -312,10 +313,25 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
     sous verrou) et revérifiée sous verrou avant toute écriture.
   - **Garde** : un test lit le catalogue PostgreSQL. Toute nouvelle clé étrangère vers
     `users` d'une table verrouillée le fait échouer, et oblige à l'ajouter au plan.
-  - **Limite des redémarrages** : 2. Au-delà, la tentative suivante n'est plus vérifiée.
-    Seule une suppression concurrente de ce nouveau compte pourrait encore interbloquer ;
-    PostgreSQL annulerait alors une transaction. Il faut trois modifications staff
-    successives pendant une même confirmation pour atteindre ce cas.
+  - **Limite des redémarrages** (décision CTO sur `466f9360`) : 2. Chaque tentative
+    vérifie son plan de verrous. Si une référence change encore à la troisième
+    tentative, la transaction est annulée et la requête reçoit `503
+    PRESENCE_CONFIRMATION_BUSY` : aucune opération, aucune présence, aucune
+    consommation de la session. Le client **réessaie avec la même
+    `client_operation_id`** : aucune opération n'a été enregistrée sous cette clé, la
+    nouvelle tentative est donc traitée comme une première demande. Aucune tentative
+    n'est plus exécutée sans vérification, ce qui supprime le risque résiduel
+    d'interblocage de la version précédente.
+  - **Nuance E7, révocation concurrente** (décision CTO sur `466f9360`) :
+    - affectation **déjà inactive** au contrôle initial d'une tentative → `403`
+      confirmé sous son verrou, **avant** toute recherche de session. Ce contrôle
+      initial ouvre **chaque** tentative, redémarrages compris : une révocation
+      validée avant un redémarrage est refusée sans nouvelle recherche ;
+    - affectation **révoquée pendant** la tentative, après le contrôle initial : la
+      recherche interne de la session a pu avoir lieu. La revérification sous verrou
+      (étape 5) renvoie le même `403` fixe, octet pour octet celui d'un agent non
+      affecté : aucune donnée de session dans la réponse, aucune écriture, aucune
+      consommation. Cette lecture interne est acceptée par le CTO.
   - **Le compte de l'agent est verrouillé et revérifié en premier** (décision A1, option
     C) : une suspension, une demande de suppression ou une suppression définitive de
     l'agent ne peut ni interbloquer la confirmation ni être validée pendant celle-ci.
@@ -406,6 +422,8 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **E** / **D** compte de l'agent indisponible ou supprimé pendant sa confirmation (A1, revue de `ab596b53`) | authentification périmée pendant la transaction ; suppression définitive de l'agent interbloquée (affectation tenue, puis clé étrangère vers l'agent) | compte de l'agent `FOR SHARE` et revérifié **avant** l'affectation (§ 7) | suspension, demande de suppression et suppression définitive de l'agent dans les deux ordres ; refus sans écriture |
 | **D** suppression définitive d'un compte référencé en `SET NULL` par une ligne verrouillée (revue de `19b7f6c7`) | participant créateur de la campagne ou auteur de la modification de l'affectation ; membre du staff auteur des modifications de l'inscription et de l'affectation : la cascade verrouille `users` puis ces lignes, la confirmation faisait l'inverse | tout compte référencé verrouillé avant sa ligne ; référence modifiée entre-temps → nouvelle tentative ; test de garde sur le catalogue (§ 7) | suppressions dans les deux ordres pour chaque rôle ; changement de référence pendant la découverte ; garde sur les clés étrangères vers `users` |
 | **E** rejeu après conflit d'unicité sans nouvelle autorisation (revue de `19b7f6c7`) | verrous libérés par le rollback, puis relecture de l'opération : affectation révoquée ou compte supprimé entre-temps (`500` si le compte avait disparu) | compte de l'agent puis affectation revérifiés sous verrou dans la nouvelle transaction (§ 7) | rejeu autorisé, affectation révoquée (`403`), compte supprimé (`401`), sans écriture |
+| **D** plan de verrous instable (décision CTO sur `466f9360`) | modifications staff répétées des références de compte pendant une même confirmation | chaque tentative vérifie son plan ; au-delà de deux redémarrages : rollback et `503 PRESENCE_CONFIRMATION_BUSY`, réessayable avec la même clé ; plus aucune tentative non vérifiée (§ 7) | limite atteinte : `503`, zéro présence, zéro opération, zéro consommation, puis succès avec la même clé |
+| **I** oracle par révocation concurrente (nuance E7 acceptée, décision CTO sur `466f9360`) | affectation révoquée entre le contrôle initial et le verrou de l'affectation : la session a été recherchée en interne | revérification sous verrou : `403` fixe identique à celui d'un agent non affecté, sans écriture ; affectation déjà inactive → `403` avant toute recherche, à chaque tentative (§ 7) | révocation après la recherche ; révocation avant la première, la deuxième et la troisième tentative (aucune recherche dans la tentative refusée) |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -472,3 +490,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-28 | Revue CTO de `e824f6bb` (NO-GO, P1 et P2). Corrections proposées, à valider : horloge lue après le dernier verrou et consommation atomique bornée par la fenêtre (§ 7, P1) ; compte du participant `FOR SHARE` avant le Passport, après audit de l'ordre des verrous des flux de suspension et de suppression (§ 7, P2) ; deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-28 | Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; A1, option C : compte de l'agent `FOR SHARE` et revérifié avant l'affectation, ordre complet en dix étapes (§ 7) ; risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-29 | Revue CTO de `19b7f6c7` (deux P2, GO de correction locale). Ordre réellement implémenté (§ 7) : découverte sans verrou, puis tous les comptes référencés avant leurs lignes, vérification du plan de verrous avec nouvelle tentative ; rejeu après conflit d'unicité réautorisé sous verrou. Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
+| 2026-11-30 | Décisions CTO sur `466f9360` : plan de verrous encore instable après deux redémarrages → rollback et `503 PRESENCE_CONFIRMATION_BUSY`, réessayable avec la même clé ; plus de tentative non vérifiée. Nuance E7 consignée pour une révocation concurrente (§ 5, § 7). Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
