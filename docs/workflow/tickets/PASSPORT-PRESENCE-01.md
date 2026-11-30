@@ -140,6 +140,49 @@ les deux tests de suspension concurrente. Publication `dcf30975..4d0a6004` :
 `git diff --check` OK, 19 fichiers en LF, gitleaks v8.21.2 (digest épinglé) sur les cinq
 commits : aucune fuite.
 
+**État pour 01C (branche locale, code testé `72869318719bd537cf70a6092bf4b328bf2d3395`)** :
+PR non ouverte, GO de publication en attente.
+
+- **Condition 1** (suite Linux/PostgreSQL) : **verte** sur le SHA exact `72869318`.
+  2500 passed, 0 failed, 0 error, 19 skipped et 7 xfailed ; code de sortie pytest 0
+  (détail ci-dessous). Par décision CTO du 2026-11-30, `72869318` reste la référence du
+  code testé ; le commit documentaire qui consigne ces résultats ne modifie que ce ticket.
+- **Condition 2** (migrations) : **sans objet**. `git diff --name-only 21717d62 72869318`
+  (17 fichiers) ne contient aucun fichier Alembic.
+- **Conditions 3 et 4** : **satisfaites** (GO BUILD du 2026-11-27 ; arbitrages E1 à E12
+  et règle C5 du 2026-11-28).
+- **Condition 5** (revue sécurité humaine) : contrôles du diff de `72869318` déclarés au
+  vert par le CTO le 2026-11-30 ; approbation explicite à consigner avec le GO de
+  publication.
+
+Suite Linux sur `72869318` :
+
+- source : `git archive 72869318719bd537cf70a6092bf4b328bf2d3395` (identifiant de commit
+  inscrit dans l'archive identique), SHA-256 de l'archive
+  `60fbc031d71f35a1c1a9a6c7ba143746e7e733c3d0892af4989ae2c2e44c383b` ;
+- conteneurs neufs épinglés par digest, identiques à 01A et 01B :
+  `postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5`,
+  `redis:7-alpine@sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065` ;
+  Python 3.12.14 (`python:3.12-slim` épinglé), dépendances par `uv sync --frozen` ;
+- commande : `python -m pytest -p no:cacheprovider -q -rfEs` (dossier `backend`) ;
+  pytest 16:53:02Z → 22:36:21Z (5 h 43 min 19 s), sans suspension de l'hôte ;
+- résultat : **2500 passed, 0 failed, 0 error, 19 skipped, 7 xfailed**, code de sortie 0.
+  Les 19 skips sont les tests d'intégration conditionnés par `DATABASE_URL` /
+  `TEST_DATABASE_URL` ou par une fabrique de session absente, comme pour 01A et 01B
+  (mêmes nombres de skips et d'xfails) ;
+- 84 avertissements, aucun émis par le code applicatif du lot : 18 viennent du nouveau
+  module `test_presence_validation_migrated_schema.py`, qui reconstruit le schéma par
+  Alembic à chacun de ses 6 tests (causes préexistantes : `path_separator` absent
+  d'`alembic.ini`, `SAWarning` « geography » des migrations 0053 et 0054) ; les 66 autres
+  viennent de fichiers de test hors de ce lot.
+
+Gitleaks sur `72869318` : **aucune fuite**. Gitleaks v8.21.2 (digest
+`sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46`), plage
+`21717d62..72869318`, configuration du dépôt (`.gitleaks.toml`, `.gitleaksignore`,
+inchangés dans le lot), `--redact` : 30 commits analysés, rapport JSON vide (`[]`), code de
+sortie 0. Publication `21717d62..72869318` : `git diff --check` OK, 17 fichiers en LF,
+aucun binaire, aucune URL ajoutée hors de la base `http://test` des tests ASGI.
+
 Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur propre PR.
 
 **Base 01A (D5, dérogation approuvée sous contrôle)** : la branche du lot 01A part de
@@ -254,6 +297,7 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-30 | Décisions CTO sur `466f9360` (texte ci-dessous) : `503 PRESENCE_CONFIRMATION_BUSY` au-delà de deux redémarrages, nuance E7 consignée (ADR § 5, § 7, § 9 ; PRD § 6). GO local ; ni suite Linux, ni gitleaks, ni publication. |
 | 2026-11-30 | Corrections sur `c886f870` : domaine présence 345 passed, mutations M1–M29 tuées ; pièces v5 transmises en ZIP. Bilan v5 accepté sur le fond par le CTO ; `503 PRESENCE_CONFIRMATION_BUSY` et réessai avec la même clé retenus pour `YUNIMOBILE-0015C`. Revue du diff de `c886f870` : plan de verrous à appliquer aux refus anticipés, chaque référence vérifiée dès le verrou de sa ligne (texte ci-dessous). GO Linux et gitleaks en attente de la revue. |
 | 2026-11-30 | Corrections v6 sur `48aa1a27` : domaine présence 355 passed, mutations M1–M37 tuées. Demande de vérification d'une dépendance indirecte sur le schéma migré (texte ci-dessous) : **interblocage confirmé** sur `48aa1a27`, corrigé (créateur de l'événement dans le plan de verrous). Résultat consigné avant toute suite Linux ou gitleaks, qui restent non lancées. |
+| 2026-11-30 | Revue de `72869318` : contrôles du diff au vert ; GO Linux et gitleaks sur ce SHA (texte ci-dessous). Gitleaks : aucune fuite (30 commits). Suite Linux/PostgreSQL complète sur `72869318719bd537cf70a6092bf4b328bf2d3395` : 2500 passed, 0 failed, 0 error, code de sortie 0 (voir § 3). `72869318` reste la référence du code testé ; ce commit ne modifie que le ticket. Branche locale ; ni push, ni PR avant le GO de publication. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -349,6 +393,21 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### GO Linux et Gitleaks sur `72869318` (2026-11-30) — mot pour mot
+
+« GO pour lancer la suite Linux complète et Gitleaks sur 72869318. Consigne le SHA complet
+et les résultats. Attends le GO de publication avant le push ou l’ouverture de la PR. »
+
+« Les contrôles du diff sont au vert. La suite Linux tourne sur `72869318`. Laisse le PC
+branché, couvercle ouvert et veille désactivée jusqu’au résumé final de pytest.
+
+Pour le **GO de publication**, il reste à consigner le résultat complet de pytest et le
+verdict explicite de Gitleaks sur le même SHA. Si la mise à jour du ticket crée un nouveau
+commit, conserve `72869318` comme référence du code testé. D’ici là, on garde la branche
+locale. »
+
+Résultats : § 3, « État pour 01C ».
 
 ### Demande sur `48aa1a27` (2026-11-30) — mot pour mot
 
