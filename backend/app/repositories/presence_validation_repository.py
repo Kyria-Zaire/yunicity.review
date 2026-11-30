@@ -1,8 +1,9 @@
 """Data access for agent presence validation (PASSPORT-PRESENCE-01C, ADR § 7).
 
 Lock order of a confirmation (CTO decision E1 of 01C, amended after the reviews of
-e824f6bb, ab596b53 and 19b7f6c7). Principle: EVERY ``users`` row referenced by a row the
-confirmation locks is locked before that row.
+e824f6bb, ab596b53, 19b7f6c7 and c886f870). Principle: EVERY ``users`` row referenced by
+a row the confirmation locks is locked before that row, on every path (early refusals
+and replays included), and each locked row is checked as soon as its lock is granted.
 
     agent user (FOR SHARE) -> [unlocked discovery: assignment, operation, campaign,
     session lookup, referenced accounts] -> participant user (FOR SHARE) -> referenced
@@ -16,10 +17,11 @@ A hard deletion locks its ``users`` row first, then the rows that reference it: 
 changed_by_user_id``, ``presence_registrations.changed_by_user_id``, migration 0067).
 Locking every referenced account first follows that parent -> child order, so no
 deletion can deadlock with a confirmation; a suspension or a deletion request (``UPDATE
-users``) is serialised with it. The references are re-read under the locks: one that
-changed meanwhile restarts the attempt (``lock plan``), at most twice before a
-retryable ``503`` with nothing written. No session row is ever locked
-before its Passport, as in the 01B issuance (Passport, then sessions).
+users``) is serialised with it. The references are re-read under each lock: one that
+changed meanwhile restarts the attempt at once, before the next lock is awaited
+(``lock plan``), at most twice before a retryable ``503`` with nothing written. No
+session row is ever locked before its Passport, as in the 01B issuance (Passport, then
+sessions).
 
 Time: every decision uses the PostgreSQL wall clock ``clock_timestamp()``. The clock is
 read by a separate statement *after the last lock* is granted (``clock_now``): an
@@ -132,6 +134,7 @@ class SessionState:
 class PassportState:
     status: str
     passport_number: str
+    user_id: uuid.UUID
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,13 +368,17 @@ class PresenceValidationRepository:
         return SessionRef(id=row.id, passport_id=row.passport_id, user_id=row.user_id)
 
     async def passport_state(self, passport_id: uuid.UUID, *, lock: bool) -> PassportState | None:
-        stmt = select(Passport.status, Passport.passport_number).where(Passport.id == passport_id)
+        stmt = select(Passport.status, Passport.passport_number, Passport.user_id).where(
+            Passport.id == passport_id
+        )
         if lock:
             stmt = stmt.with_for_update()
         row = (await self._session.execute(stmt)).one_or_none()
         if row is None:
             return None
-        return PassportState(status=str(row.status), passport_number=row.passport_number)
+        return PassportState(
+            status=str(row.status), passport_number=row.passport_number, user_id=row.user_id
+        )
 
     async def session_state(self, session_id: uuid.UUID, *, lock: bool) -> SessionState | None:
         """Re-read by id; with ``lock``, only once the Passport is locked (E1, E2)."""

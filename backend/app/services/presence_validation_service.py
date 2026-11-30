@@ -1,23 +1,28 @@
 """Agent presence validation (PASSPORT-PRESENCE-01C, ADR § 5, § 7 and § 8, PRD § 6).
 
 Confirmation, in ONE transaction (CTO decisions E1 and E2 of 01C, lock order amended
-after the reviews of e824f6bb, ab596b53 and 19b7f6c7). Principle: every ``users`` row
-referenced by a row the confirmation locks is locked BEFORE that row; a decision taken on
-an unlocked read is taken again under the locks.
+after the reviews of e824f6bb, ab596b53, 19b7f6c7 and c886f870). Principle (the "lock
+plan"), on EVERY path, early refusals and replays included: every ``users`` row
+referenced by a row the confirmation locks is locked BEFORE that row, and each locked
+row is checked against the plan as soon as its lock is granted, before the next lock is
+awaited; a decision taken on an unlocked read is taken again under the locks.
 
 1. agent account (``FOR SHARE``), availability re-checked -> refused like the
    authentication, no row (decision A1, option C);
-2. discovery WITHOUT lock: assignment (inactive -> confirmed under its lock, then
-   ``403`` before any credential lookup, no row); existing operation (replay under the
-   assignment lock, or ``409 IDEMPOTENCY_KEY_REUSED``); campaign status and window
-   (refusal decided under the assignment and campaign locks, still before any lookup);
-   session looked up by digest (unknown -> ``INVALID`` under the same locks); accounts
-   referenced by the rows to lock (campaign creator, assignment and registration editors);
+2. discovery WITHOUT lock: assignment (inactive -> its editor, then the assignment,
+   locked: ``403`` before any credential lookup, no row); existing operation (replay
+   under the same two locks, or ``409 IDEMPOTENCY_KEY_REUSED``); campaign status and
+   window (refusal decided under the assignment and campaign locks, their editor and
+   creator locked first, still before any lookup); session looked up by digest
+   (unknown -> ``INVALID`` under the same locks); accounts referenced by the rows to
+   lock (campaign creator, assignment and registration editors);
 3. every lock, accounts first: participant user, referenced users (``FOR SHARE``) ->
    assignment (``FOR SHARE``, ``403`` if revoked) -> campaign (``FOR SHARE``) ->
    Passport (``FOR UPDATE``) -> session re-read (``FOR UPDATE``) -> registration
-   (``FOR SHARE``); a reference that changed since the discovery restarts the attempt,
-   at most twice, then ``503 PRESENCE_CONFIRMATION_BUSY`` (nothing written);
+   (``FOR SHARE``); a row referencing an account outside the plan restarts the attempt
+   at once, at most twice, then ``503 PRESENCE_CONFIRMATION_BUSY`` (nothing written). A
+   revoked assignment answers ``403`` first: that refusal writes nothing and awaits no
+   further lock;
 4. T1, one ``clock_timestamp()`` read behind every lock wait, then on that clock:
    campaign status and window -> session gone, purged by 01B (``INVALID``) ->
    self-validation -> expired (``EXPIRED``) -> Passport and account active ->
@@ -149,6 +154,14 @@ def _campaign_refusal(window: CampaignWindow, now: datetime) -> PresenceErrorCod
 
 def _referenced_accounts(*user_ids: uuid.UUID | None) -> frozenset[uuid.UUID]:
     return frozenset(user_id for user_id in user_ids if user_id is not None)
+
+
+def _check_lock_plan(plan: frozenset[uuid.UUID], *user_ids: uuid.UUID | None) -> None:
+    """Called as soon as a row is locked, before the next lock is awaited: a reference
+    to an account outside the plan (changed since the discovery) restarts the attempt,
+    so no row is ever held during a lock wait with an unlocked account behind it."""
+    if not _referenced_accounts(*user_ids) <= plan:
+        raise _LockPlanChanged
 
 
 class _Rejection(Exception):
@@ -310,8 +323,15 @@ class PresenceValidationService:
         )
         presence_race_retries = 0
         lock_plan_restarts = 0
+        replay_committed = False
         while True:
             try:
+                if replay_committed:
+                    # Same-key race lost: replay in a NEW transaction, under the lock
+                    # plan and its restart bound, like any attempt.
+                    return await self._replay_committed(
+                        campaign_id, agent_user_id, body.client_operation_id, fingerprint
+                    )
                 return await self._confirm_once(
                     campaign_id,
                     agent_user_id,
@@ -339,11 +359,10 @@ class PresenceValidationService:
             except IntegrityError as exc:
                 await self._session.rollback()
                 constraint = violated_constraint(exc)
-                if constraint == OPERATION_KEY_CONSTRAINT:
+                if constraint == OPERATION_KEY_CONSTRAINT and not replay_committed:
                     # A concurrent request with the same key committed first.
-                    return await self._replay_committed(
-                        campaign_id, agent_user_id, body.client_operation_id, fingerprint
-                    )
+                    replay_committed = True
+                    continue
                 if (
                     constraint == PRESENCE_UNIQUE_CONSTRAINT
                     and presence_race_retries < _MAX_PRESENCE_RACE_RETRIES
@@ -377,17 +396,22 @@ class PresenceValidationService:
         # 2. Discovery without lock. A positive answer only decides which rows to lock;
         # every decision below is taken again under the locks.
         seen_assignment = await repo.assignment_state(campaign_id, agent_user_id, lock=False)
+        agent_plan = frozenset({agent_user_id})
         if seen_assignment is None or not seen_assignment.active:
-            # 403 before any credential lookup (E7), confirmed under the lock; this is
-            # the first check of EVERY attempt, restarts included. If it is active by
+            # 403 before any credential lookup (E7), confirmed under the lock plan; this
+            # is the first check of EVERY attempt, restarts included. If it is active by
             # now, its lock is held before the participant's: restart.
-            await self._lock_assignment(campaign_id, agent_user_id)
+            plan = await self._lock_accounts_first(
+                agent_plan,
+                seen_assignment.changed_by_user_id if seen_assignment is not None else None,
+            )
+            await self._lock_assignment(campaign_id, agent_user_id, plan)
             raise _LockPlanChanged
 
         existing = await repo.get_operation(agent_user_id, client_operation_id)
         if existing is not None:
-            # Replay: no account is locked after the assignment on this path.
-            await self._lock_assignment(campaign_id, agent_user_id)
+            plan = await self._lock_accounts_first(agent_plan, seen_assignment.changed_by_user_id)
+            await self._lock_assignment(campaign_id, agent_user_id, plan)
             return await self._replay(existing, fingerprint)
 
         async def reject(code: PresenceErrorCode, participant: uuid.UUID | None) -> AppError:
@@ -405,44 +429,51 @@ class PresenceValidationService:
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
         if _campaign_refusal(seen_window, await repo.clock_now()) is not None:
             # Refusal before any lookup (E2), decided under the assignment and campaign
-            # locks; no account is locked after them on this path.
-            code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id)
+            # locks, after the accounts they reference (lock plan).
+            plan = await self._lock_accounts_first(
+                agent_plan, seen_assignment.changed_by_user_id, seen_window.created_by_user_id
+            )
+            code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id, plan)
             if code is not None:
                 raise await reject(code, None)
             raise _LockPlanChanged  # reopened meanwhile: restart with the full plan
 
         ref = await repo.find_session(digest)
         if ref is None:
-            code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id)
+            plan = await self._lock_accounts_first(
+                agent_plan, seen_assignment.changed_by_user_id, seen_window.created_by_user_id
+            )
+            code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id, plan)
             raise await reject(code or PresenceErrorCode.CREDENTIAL_INVALID, None)
 
         seen_registration = await repo.registration_state(campaign_id, ref.user_id, lock=False)
-        referenced = _referenced_accounts(
+
+        # 3. Every lock, accounts first (parent -> child, as a users deletion cascade).
+        # Each row is checked against the plan as soon as it is locked. The assignment
+        # is re-checked under its lock: one revoked since the discovery gives the same
+        # fixed 403, nothing written and nothing of the session in it (E7 nuance,
+        # accepted by the CTO for a concurrent revocation).
+        account = await repo.participant_account(ref.user_id, lock=True)
+        plan = await self._lock_accounts_first(
+            frozenset({agent_user_id, ref.user_id}),
             seen_window.created_by_user_id,
             seen_assignment.changed_by_user_id,
             seen_registration.changed_by_user_id if seen_registration is not None else None,
-        ) - {agent_user_id, ref.user_id}
-
-        # 3. Every lock, accounts first (parent -> child, as a users deletion cascade).
-        # The assignment is re-checked under its lock: one revoked since the discovery
-        # gives the same fixed 403, nothing written and nothing of the session in it
-        # (E7 nuance, accepted by the CTO for a concurrent revocation).
-        account = await repo.participant_account(ref.user_id, lock=True)
-        await repo.lock_accounts(referenced)
-        assignment = await self._lock_assignment(campaign_id, agent_user_id)
+        )
+        await self._lock_assignment(campaign_id, agent_user_id, plan)
         window = await repo.campaign_window(campaign_id, lock=True)
         if window is None:  # pragma: no cover - the assignment FK keeps the campaign
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
+        _check_lock_plan(plan, window.created_by_user_id)
         passport = await repo.passport_state(ref.passport_id, lock=True)
+        if passport is not None:
+            _check_lock_plan(plan, passport.user_id)
         state = await repo.session_state(ref.id, lock=True)
+        if state is not None:
+            _check_lock_plan(plan, state.user_id)
         registration = await repo.registration_state(campaign_id, ref.user_id, lock=True)
-        now_referenced = _referenced_accounts(
-            window.created_by_user_id,
-            assignment.changed_by_user_id,
-            registration.changed_by_user_id if registration is not None else None,
-        )
-        if not now_referenced <= referenced | {agent_user_id, ref.user_id}:
-            raise _LockPlanChanged  # an account reference changed: lock it first
+        if registration is not None:
+            _check_lock_plan(plan, registration.changed_by_user_id)
         # 4. T1, read after the LAST lock: any wait above is behind this instant (P1).
         now = await repo.clock_now()
 
@@ -615,17 +646,19 @@ class PresenceValidationService:
         fingerprint: str,
     ) -> tuple[int, ConfirmationResponse]:
         """Replay after a key violation, in a NEW transaction: the previous one released
-        its locks, so the agent account and the assignment are checked again first."""
-        try:
-            await self._lock_agent_account(campaign_id, agent_user_id)
-            await self._lock_assignment(campaign_id, agent_user_id)
-            operation = await self._repo.get_operation(agent_user_id, client_operation_id)
-            if operation is None:  # pragma: no cover - the violation proves it exists
-                raise RuntimeError("presence operation vanished after a key violation")
-            return await self._replay(operation, fingerprint)
-        except BaseException:
-            await self._session.rollback()
-            raise
+        its locks, so the agent account and the assignment are checked again first, under
+        the lock plan. Called by the ``confirm`` loop, which rolls back on any error and
+        restarts on a changed plan."""
+        await self._lock_agent_account(campaign_id, agent_user_id)
+        seen = await self._repo.assignment_state(campaign_id, agent_user_id, lock=False)
+        plan = await self._lock_accounts_first(
+            frozenset({agent_user_id}), seen.changed_by_user_id if seen is not None else None
+        )
+        await self._lock_assignment(campaign_id, agent_user_id, plan)
+        operation = await self._repo.get_operation(agent_user_id, client_operation_id)
+        if operation is None:  # pragma: no cover - the violation proves it exists
+            raise RuntimeError("presence operation vanished after a key violation")
+        return await self._replay(operation, fingerprint)
 
     # ------------------------------------------------------- locked decisions
 
@@ -641,23 +674,39 @@ class PresenceValidationService:
             )
             raise refusal
 
+    async def _lock_accounts_first(
+        self, locked: frozenset[uuid.UUID], *references: uuid.UUID | None
+    ) -> frozenset[uuid.UUID]:
+        """Lock (``FOR SHARE``) the accounts referenced by the rows about to be locked,
+        before those rows; returns the lock plan: every account this attempt holds."""
+        referenced = _referenced_accounts(*references) - locked
+        await self._repo.lock_accounts(referenced)
+        return locked | referenced
+
     async def _lock_assignment(
-        self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID
+        self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID, plan: frozenset[uuid.UUID]
     ) -> AssignmentState:
-        """Assignment ``FOR SHARE``; revoked or missing -> ``403``, nothing written."""
+        """Assignment ``FOR SHARE``; revoked or missing -> ``403``, nothing written.
+
+        The ``403`` comes before the plan check: it writes nothing and awaits no further
+        lock, and a revoked assignment keeps its priority even on the last attempt (CTO
+        decision on 466f9360). Otherwise its editor must be in the plan."""
         assignment = await self._repo.assignment_state(campaign_id, agent_user_id, lock=True)
         if assignment is None or not assignment.active:
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
+        _check_lock_plan(plan, assignment.changed_by_user_id)
         return assignment
 
     async def _campaign_refusal_under_lock(
-        self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID
+        self, campaign_id: uuid.UUID, agent_user_id: uuid.UUID, plan: frozenset[uuid.UUID]
     ) -> PresenceErrorCode | None:
-        """Campaign refusal re-decided under the assignment and campaign locks."""
-        await self._lock_assignment(campaign_id, agent_user_id)
+        """Campaign refusal re-decided under the assignment and campaign locks, each one
+        checked against the lock plan as soon as it is granted."""
+        await self._lock_assignment(campaign_id, agent_user_id, plan)
         window = await self._repo.campaign_window(campaign_id, lock=True)
         if window is None:  # pragma: no cover - the assignment FK keeps the campaign
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
+        _check_lock_plan(plan, window.created_by_user_id)
         return _campaign_refusal(window, await self._repo.clock_now())
 
     # ---------------------------------------------------------- operation read
