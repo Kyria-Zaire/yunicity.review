@@ -1831,7 +1831,7 @@ async def test_a_reference_changed_during_the_discovery_restarts_the_attempt(
     assert len(await _operations(s.campaign_id)) == 1
 
 
-# ---------- unstable lock plan (CTO decision on 466f9360)
+# ---------- unstable lock plan and concurrent revocation (CTO decisions on 466f9360)
 
 
 def _enable_app_loggers(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1880,6 +1880,30 @@ def _edit_the_registration_after_each_discovery(
     return discoveries
 
 
+def _count_session_lookups(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    original = PresenceValidationRepository.find_session
+    lookups: list[int] = []
+
+    async def _counted(self: PresenceValidationRepository, credential: Any) -> Any:
+        lookups.append(1)
+        return await original(self, credential)
+
+    monkeypatch.setattr(PresenceValidationRepository, "find_session", _counted)
+    return lookups
+
+
+async def _revoke(campaign_id: uuid.UUID, agent_user_id: uuid.UUID) -> None:
+    async with _factory()() as staff:
+        await staff.execute(
+            text(
+                "UPDATE presence_agent_assignments SET status = 'revoked' "
+                "WHERE campaign_id = :c AND agent_user_id = :u"
+            ),
+            {"c": campaign_id, "u": agent_user_id},
+        )
+        await staff.commit()
+
+
 async def test_a_lock_plan_still_changing_after_two_restarts_gives_a_retryable_503(
     auth_client: AsyncClient,
     rbac_user_factory: RbacUserFactory,
@@ -1919,6 +1943,76 @@ async def test_a_lock_plan_still_changing_after_two_restarts_gives_a_retryable_5
     (operation,) = await _operations(s.campaign_id)
     assert (operation.client_operation_id, operation.result) == (key, "posted")
     assert len(await _presences(s.campaign_id)) == 1
+
+
+async def test_assignment_revoked_after_the_session_lookup_gives_the_fixed_403(
+    auth_client: AsyncClient, rbac_user_factory: RbacUserFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E7 nuance accepted by the CTO: a revocation racing the confirmation is only seen
+    under the assignment lock, after the internal session lookup of the discovery. The
+    answer is the fixed 403, byte-identical to an unassigned agent's: nothing of the
+    session in it, and nothing written."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    outsider = await rbac_user_factory()
+    unassigned = await _confirm(auth_client, outsider, s.campaign_id, _qr(s.issued))
+    assert unassigned.status_code == 403, unassigned.text
+    original = PresenceValidationRepository.find_session
+    lookups: list[int] = []
+
+    async def _find_session_then_revoke(self: PresenceValidationRepository, credential: Any) -> Any:
+        result = await original(self, credential)
+        lookups.append(1)
+        await _revoke(s.campaign_id, s.agent.user_id)
+        return result
+
+    monkeypatch.setattr(PresenceValidationRepository, "find_session", _find_session_then_revoke)
+    response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+
+    assert lookups == [1]  # the session WAS looked up before the revocation was seen
+    assert response.status_code == 403
+    assert response.text == unassigned.text
+    await _assert_nothing_written(s)
+
+
+@pytest.mark.parametrize("attempt", [1, 2, 3])
+async def test_assignment_revoked_before_an_attempt_is_refused_before_any_lookup(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    attempt: int,
+) -> None:
+    """The assignment check precedes the session lookup in EVERY attempt: revoked after
+    the route pre-check (attempt 1) or before a restart (attempts 2 and 3), the attempt
+    gives the fixed 403 without looking the session up, and nothing is written. Attempt
+    3 is the last one: it answers 403, not 503."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    outsider = await rbac_user_factory()
+    unassigned = await _confirm(auth_client, outsider, s.campaign_id, _qr(s.issued))
+    editors = [await rbac_user_factory() for _ in range(attempt - 1)]
+    discoveries = _edit_the_registration_after_each_discovery(monkeypatch, s.campaign_id, editors)
+    lookups = _count_session_lookups(monkeypatch)
+    original = PresenceValidationService._confirm_once
+    attempts: list[int] = []
+
+    async def _revoked_before_the_target_attempt(
+        self: PresenceValidationService, *args: Any
+    ) -> Any:
+        attempts.append(1)
+        if len(attempts) == attempt:
+            await _revoke(s.campaign_id, s.agent.user_id)
+        return await original(self, *args)
+
+    monkeypatch.setattr(
+        PresenceValidationService, "_confirm_once", _revoked_before_the_target_attempt
+    )
+    response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+
+    assert len(attempts) == attempt
+    assert len(discoveries) == attempt - 1
+    assert len(lookups) == attempt - 1  # none in the attempt that saw the revocation
+    assert response.status_code == 403
+    assert response.text == unassigned.text
+    await _assert_nothing_written(s)
 
 
 async def test_every_users_reference_of_a_locked_table_is_in_the_lock_plan() -> None:
