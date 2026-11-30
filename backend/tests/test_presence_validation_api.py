@@ -2015,6 +2015,258 @@ async def test_assignment_revoked_before_an_attempt_is_refused_before_any_lookup
     await _assert_nothing_written(s)
 
 
+# ------------- lock plan on every path, checked at each lock (review of c886f870)
+
+_UNKNOWN_CREDENTIAL = {"type": "manual", "value": "ZZZZ-ZZZZ"}
+_EARLY_PATHS = ("assignment_revoked", "campaign_closed", "replay", "unknown_credential")
+
+
+def _revoke_before_the_first_attempt(
+    monkeypatch: pytest.MonkeyPatch, campaign_id: uuid.UUID, agent_user_id: uuid.UUID
+) -> None:
+    """Revocation after the route pre-check, before the service's own discovery."""
+    original = PresenceValidationService._confirm_once
+    attempts: list[int] = []
+
+    async def _revoked_first(self: PresenceValidationService, *args: Any) -> Any:
+        attempts.append(1)
+        if len(attempts) == 1:
+            await _revoke(campaign_id, agent_user_id)
+        return await original(self, *args)
+
+    monkeypatch.setattr(PresenceValidationService, "_confirm_once", _revoked_first)
+
+
+async def _close(campaign_id: uuid.UUID) -> None:
+    async with _factory()() as staff:
+        await staff.execute(
+            text("UPDATE presence_campaigns SET status = 'closed' WHERE id = :c"),
+            {"c": campaign_id},
+        )
+        await staff.commit()
+
+
+@pytest.mark.parametrize("path", _EARLY_PATHS)
+async def test_early_refusals_and_replays_lock_the_referenced_accounts_first(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    path: str,
+) -> None:
+    """The lock plan also applies to the paths that end before the session lookup or
+    replay: the editor's deletion holds its ``users`` row (stopped on its Passport); the
+    confirmation must wait on that account BEFORE locking the assignment it edited, then
+    answer as usual once the deletion committed. Nothing consumed on a refusal."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    key = uuid.uuid4()
+    credential = _UNKNOWN_CREDENTIAL if path == "unknown_credential" else _qr(s.issued)
+    first: Response | None = None
+    if path == "replay":
+        first = await _confirm(auth_client, s.agent, s.campaign_id, credential, key)
+        assert first.status_code == 201, first.text
+    editor, editor_passport = await _third_party_editor(auth_client, rbac_user_factory, s)
+    if path == "campaign_closed":
+        await _close(s.campaign_id)
+    if path == "assignment_revoked":
+        _revoke_before_the_first_attempt(monkeypatch, s.campaign_id, s.agent.user_id)
+
+    async with _factory()() as blocker:
+        await blocker.execute(_hold_passport(editor_passport))
+        deletion = asyncio.create_task(_delete_user(editor.user_id))
+        await _wait_for_lock_waiters(1)
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, credential, key)
+        )
+        await _wait_for_lock_waiters(2)  # the confirmation waits on the editor account
+        assert not confirmation.done()
+        await blocker.commit()
+    await asyncio.wait_for(deletion, timeout=15)
+    response = await asyncio.wait_for(confirmation, timeout=15)
+
+    async with _factory()() as session:
+        assert await session.get(User, editor.user_id) is None
+    if path == "assignment_revoked":
+        assert (response.status_code, response.json()["code"]) == (
+            403,
+            "PRESENCE_AGENT_NOT_ASSIGNED",
+        )
+        await _assert_nothing_written(s)
+        return
+    if path == "replay":
+        assert first is not None
+        assert response.status_code == 201, response.text
+        assert response.json() == {**first.json(), "replayed": True}
+        assert len(await _operations(s.campaign_id)) == 1
+        assert len(await _presences(s.campaign_id)) == 1
+        return
+    code, status = (
+        ("PRESENCE_CAMPAIGN_NOT_OPEN", 409)
+        if path == "campaign_closed"
+        else ("PRESENCE_CREDENTIAL_INVALID", 422)
+    )
+    body = _assert_rejected(response, code, status)
+    (operation,) = await _operations(s.campaign_id)
+    assert (str(operation.id), operation.result) == (body["operation_id"], "rejected")
+    assert operation.participant_user_id is None
+    assert await _presences(s.campaign_id) == []
+    assert all(row.consumed_at is None for row in await _session_rows(s.passport_id))
+
+
+_ROW_CHECKS = {
+    # case: (row whose reference changes, statement, row held by the blocker, path)
+    "assignment_then_campaign": (
+        "UPDATE presence_agent_assignments SET changed_by_user_id = :u WHERE campaign_id = :c",
+        "SELECT id FROM presence_campaigns WHERE id = :c FOR NO KEY UPDATE",
+        "full",
+    ),
+    "campaign_then_passport": (
+        "UPDATE presence_campaigns SET created_by_user_id = :u WHERE id = :c",
+        "SELECT id FROM passports WHERE id = :p FOR UPDATE",
+        "full",
+    ),
+    "early_refusal_assignment_then_campaign": (
+        "UPDATE presence_agent_assignments SET changed_by_user_id = :u WHERE campaign_id = :c",
+        "SELECT id FROM presence_campaigns WHERE id = :c FOR NO KEY UPDATE",
+        "campaign_closed",
+    ),
+    "unknown_credential_assignment_then_campaign": (
+        "UPDATE presence_agent_assignments SET changed_by_user_id = :u WHERE campaign_id = :c",
+        "SELECT id FROM presence_campaigns WHERE id = :c FOR NO KEY UPDATE",
+        "unknown_credential",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_ROW_CHECKS))
+async def test_a_reference_changed_under_a_row_lock_restarts_before_the_next_lock_wait(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """A staff edit commits a new account reference on a row between the discovery and
+    that row's lock. The attempt must notice it as soon as the row is locked and restart
+    BEFORE waiting for the next lock (held here by a blocker): when the confirmation
+    waits, it is already in its second attempt, with the new account locked first."""
+    statement, hold, path = _ROW_CHECKS[case]
+    s = await _scenario(auth_client, rbac_user_factory)
+    late_editor = await rbac_user_factory()
+    if path == "campaign_closed":
+        await _close(s.campaign_id)
+    credential = _UNKNOWN_CREDENTIAL if path == "unknown_credential" else _qr(s.issued)
+
+    # The edit is committed right after the last discovery read of the first attempt
+    # that precedes the locks: the session lookup, or the campaign read when the
+    # refusal comes before any lookup.
+    discoveries: list[int] = []
+    if path == "campaign_closed":
+        original_window = PresenceValidationRepository.campaign_window
+
+        async def _window_then_edit(
+            self: PresenceValidationRepository, campaign_id: uuid.UUID, *, lock: bool
+        ) -> Any:
+            result = await original_window(self, campaign_id, lock=lock)
+            if not lock:
+                discoveries.append(1)
+                if len(discoveries) == 1:
+                    await _give_role(statement, late_editor.user_id, s.campaign_id)
+            return result
+
+        monkeypatch.setattr(PresenceValidationRepository, "campaign_window", _window_then_edit)
+    else:
+        original_find = PresenceValidationRepository.find_session
+
+        async def _find_then_edit(self: PresenceValidationRepository, digest: Any) -> Any:
+            result = await original_find(self, digest)
+            discoveries.append(1)
+            if len(discoveries) == 1:
+                await _give_role(statement, late_editor.user_id, s.campaign_id)
+            return result
+
+        monkeypatch.setattr(PresenceValidationRepository, "find_session", _find_then_edit)
+
+    async with _factory()() as blocker:
+        await blocker.execute(text(hold), {"c": s.campaign_id, "p": s.passport_id})
+        confirmation = asyncio.create_task(
+            _confirm(auth_client, s.agent, s.campaign_id, credential)
+        )
+        await _wait_for_lock_waiters(1)
+        # Restarted at the row lock, not after the wait: second attempt already.
+        assert len(discoveries) == 2
+        assert not confirmation.done()
+        await blocker.commit()
+    response = await asyncio.wait_for(confirmation, timeout=15)
+
+    assert len(discoveries) == 2
+    if path == "full":
+        assert response.status_code == 201, response.text
+        assert len(await _presences(s.campaign_id)) == 1
+        (operation,) = await _operations(s.campaign_id)
+        assert operation.result == "posted"
+        return
+    code, status = (
+        ("PRESENCE_CAMPAIGN_NOT_OPEN", 409)
+        if path == "campaign_closed"
+        else ("PRESENCE_CREDENTIAL_INVALID", 422)
+    )
+    body = _assert_rejected(response, code, status)
+    (operation,) = await _operations(s.campaign_id)
+    assert (str(operation.id), operation.result) == (body["operation_id"], "rejected")
+    assert await _presences(s.campaign_id) == []
+    assert all(row.consumed_at is None for row in await _session_rows(s.passport_id))
+
+
+@pytest.mark.parametrize("attempt", [1, 3])
+async def test_a_revoked_assignment_answers_403_before_its_new_editor_is_checked(
+    auth_client: AsyncClient,
+    rbac_user_factory: RbacUserFactory,
+    monkeypatch: pytest.MonkeyPatch,
+    attempt: int,
+) -> None:
+    """A revocation by a new staff account, committed after the session lookup of the
+    target attempt: under its lock the assignment is revoked AND references an account
+    outside the plan. The fixed 403 wins at once (it writes nothing and awaits no
+    further lock): no restart, so the last attempt (3) answers 403, never 503."""
+    s = await _scenario(auth_client, rbac_user_factory)
+    outsider = await rbac_user_factory()
+    unassigned = await _confirm(auth_client, outsider, s.campaign_id, _qr(s.issued))
+    revoker = await rbac_user_factory()
+    # Attempts before the target one restart on a registration editor change.
+    editors = [await rbac_user_factory() for _ in range(attempt)]
+    _edit_the_registration_after_each_discovery(monkeypatch, s.campaign_id, editors)
+    lookups: list[int] = []
+    original_find = PresenceValidationRepository.find_session
+
+    async def _find_then_revoke(self: PresenceValidationRepository, digest: Any) -> Any:
+        result = await original_find(self, digest)
+        lookups.append(1)
+        if len(lookups) == attempt:
+            await _give_role(
+                "UPDATE presence_agent_assignments SET status = 'revoked', "
+                "changed_by_user_id = :u WHERE campaign_id = :c",
+                revoker.user_id,
+                s.campaign_id,
+            )
+        return result
+
+    original_attempt = PresenceValidationService._confirm_once
+    attempts: list[int] = []
+
+    async def _counted_attempt(self: PresenceValidationService, *args: Any) -> Any:
+        attempts.append(1)
+        return await original_attempt(self, *args)
+
+    monkeypatch.setattr(PresenceValidationRepository, "find_session", _find_then_revoke)
+    monkeypatch.setattr(PresenceValidationService, "_confirm_once", _counted_attempt)
+    response = await _confirm(auth_client, s.agent, s.campaign_id, _qr(s.issued))
+
+    assert len(attempts) == attempt  # the 403 did not wait for a restart
+    assert len(lookups) == attempt
+    assert response.status_code == 403
+    assert response.text == unassigned.text
+    await _assert_nothing_written(s)
+
+
 async def test_every_users_reference_of_a_locked_table_is_in_the_lock_plan() -> None:
     """Guard: the lock plan covers each foreign key to ``users`` of the tables a
     confirmation locks. A new reference must be added to the plan (and to this list)."""
