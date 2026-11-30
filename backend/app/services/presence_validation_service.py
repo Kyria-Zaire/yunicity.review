@@ -13,9 +13,10 @@ awaited; a decision taken on an unlocked read is taken again under the locks.
    locked: ``403`` before any credential lookup, no row); existing operation (replay
    under the same two locks, or ``409 IDEMPOTENCY_KEY_REUSED``); campaign status and
    window (refusal decided under the assignment and campaign locks, their editor and
-   creator locked first, still before any lookup); session looked up by digest
+   creators locked first, still before any lookup); session looked up by digest
    (unknown -> ``INVALID`` under the same locks); accounts referenced by the rows to
-   lock (campaign creator, assignment and registration editors);
+   lock (campaign creator, creator of the campaign's event, an indirect reference,
+   assignment and registration editors);
 3. every lock, accounts first: participant user, referenced users (``FOR SHARE``) ->
    assignment (``FOR SHARE``, ``403`` if revoked) -> campaign (``FOR SHARE``) ->
    Passport (``FOR UPDATE``) -> session re-read (``FOR UPDATE``) -> registration
@@ -427,11 +428,12 @@ class PresenceValidationService:
         seen_window = await repo.campaign_window(campaign_id, lock=False)
         if seen_window is None:  # pragma: no cover - the assignment FK keeps the campaign
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
+        seen_campaign_accounts = await self._campaign_accounts(seen_window)
         if _campaign_refusal(seen_window, await repo.clock_now()) is not None:
             # Refusal before any lookup (E2), decided under the assignment and campaign
             # locks, after the accounts they reference (lock plan).
             plan = await self._lock_accounts_first(
-                agent_plan, seen_assignment.changed_by_user_id, seen_window.created_by_user_id
+                agent_plan, seen_assignment.changed_by_user_id, *seen_campaign_accounts
             )
             code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id, plan)
             if code is not None:
@@ -441,7 +443,7 @@ class PresenceValidationService:
         ref = await repo.find_session(digest)
         if ref is None:
             plan = await self._lock_accounts_first(
-                agent_plan, seen_assignment.changed_by_user_id, seen_window.created_by_user_id
+                agent_plan, seen_assignment.changed_by_user_id, *seen_campaign_accounts
             )
             code = await self._campaign_refusal_under_lock(campaign_id, agent_user_id, plan)
             raise await reject(code or PresenceErrorCode.CREDENTIAL_INVALID, None)
@@ -456,7 +458,7 @@ class PresenceValidationService:
         account = await repo.participant_account(ref.user_id, lock=True)
         plan = await self._lock_accounts_first(
             frozenset({agent_user_id, ref.user_id}),
-            seen_window.created_by_user_id,
+            *seen_campaign_accounts,
             seen_assignment.changed_by_user_id,
             seen_registration.changed_by_user_id if seen_registration is not None else None,
         )
@@ -464,7 +466,7 @@ class PresenceValidationService:
         window = await repo.campaign_window(campaign_id, lock=True)
         if window is None:  # pragma: no cover - the assignment FK keeps the campaign
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
-        _check_lock_plan(plan, window.created_by_user_id)
+        _check_lock_plan(plan, *await self._campaign_accounts(window))
         passport = await repo.passport_state(ref.passport_id, lock=True)
         if passport is not None:
             _check_lock_plan(plan, passport.user_id)
@@ -706,8 +708,16 @@ class PresenceValidationService:
         window = await self._repo.campaign_window(campaign_id, lock=True)
         if window is None:  # pragma: no cover - the assignment FK keeps the campaign
             raise presence_error(PresenceErrorCode.AGENT_NOT_ASSIGNED)
-        _check_lock_plan(plan, window.created_by_user_id)
+        _check_lock_plan(plan, *await self._campaign_accounts(window))
         return _campaign_refusal(window, await self._repo.clock_now())
+
+    async def _campaign_accounts(
+        self, window: CampaignWindow
+    ) -> tuple[uuid.UUID | None, uuid.UUID | None]:
+        """Accounts whose hard deletion reaches the campaign row: its creator (SET NULL)
+        and, indirectly, its event's creator (CASCADE on the event, then SET NULL on
+        ``local_event_id``; review of 48aa1a27). Both are locked before the campaign."""
+        return window.created_by_user_id, await self._repo.event_creator(window.local_event_id)
 
     # ---------------------------------------------------------- operation read
 

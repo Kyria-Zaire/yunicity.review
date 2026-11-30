@@ -5,16 +5,21 @@ e824f6bb, ab596b53, 19b7f6c7 and c886f870). Principle: EVERY ``users`` row refer
 a row the confirmation locks is locked before that row, on every path (early refusals
 and replays included), and each locked row is checked as soon as its lock is granted.
 
-    agent user (FOR SHARE) -> [unlocked discovery: assignment, operation, campaign,
-    session lookup, referenced accounts] -> participant user (FOR SHARE) -> referenced
-    users (FOR SHARE: campaign creator, assignment editor, registration editor)
-    -> assignment (FOR SHARE) -> campaign (FOR SHARE) -> Passport (FOR UPDATE)
-    -> session re-read by id (FOR UPDATE) -> registration (FOR SHARE)
+    agent user (FOR SHARE) -> [unlocked discovery: assignment, operation, campaign and
+    its event's creator, session lookup, referenced accounts] -> participant user (FOR
+    SHARE) -> referenced users (FOR SHARE: campaign creator, event creator, assignment
+    editor, registration editor) -> assignment (FOR SHARE) -> campaign (FOR SHARE)
+    -> Passport (FOR UPDATE) -> session re-read by id (FOR UPDATE) -> registration
+    (FOR SHARE)
 
 A hard deletion locks its ``users`` row first, then the rows that reference it: CASCADE
 (passports, sessions, registrations, assignments of the agent) or SET NULL
 (``presence_campaigns.created_by_user_id``, ``presence_agent_assignments.
 changed_by_user_id``, ``presence_registrations.changed_by_user_id``, migration 0067).
+One dependency is indirect: deleting an event's creator deletes the event (CASCADE on
+``local_events.created_by_user_id``), which sets ``presence_campaigns.local_event_id``
+to NULL. The event's creator is therefore locked like a direct reference of the
+campaign (review of 48aa1a27).
 Locking every referenced account first follows that parent -> child order, so no
 deletion can deadlock with a confirmation; a suspension or a deletion request (``UPDATE
 users``) is serialised with it. The references are re-read under each lock: one that
@@ -52,6 +57,7 @@ from app.core.presence_constants import (
 )
 from app.core.presence_credentials import CredentialDigest
 from app.core.sql_error_redaction import iter_linked
+from app.models.local_event import LocalEvent
 from app.models.passport import Passport
 from app.models.presence import (
     PresenceAgentAssignment,
@@ -113,6 +119,7 @@ class CampaignWindow:
     presence_opens_at: datetime
     presence_closes_at: datetime
     created_by_user_id: uuid.UUID | None
+    local_event_id: uuid.UUID | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -334,6 +341,7 @@ class PresenceValidationRepository:
             PresenceCampaign.presence_opens_at,
             PresenceCampaign.presence_closes_at,
             PresenceCampaign.created_by_user_id,
+            PresenceCampaign.local_event_id,
         ).where(PresenceCampaign.id == campaign_id)
         if lock:
             stmt = stmt.with_for_update(read=True)
@@ -345,7 +353,26 @@ class PresenceValidationRepository:
             presence_opens_at=row.presence_opens_at,
             presence_closes_at=row.presence_closes_at,
             created_by_user_id=row.created_by_user_id,
+            local_event_id=row.local_event_id,
         )
+
+    async def event_creator(self, local_event_id: uuid.UUID | None) -> uuid.UUID | None:
+        """Creator of the campaign's event, read WITHOUT lock, in its own statement.
+
+        Indirect reference of the campaign (CASCADE on the event, then SET NULL on
+        ``local_event_id``). The creator is only written when the event is created; the
+        event row is not locked. Read after the campaign lock, ``local_event_id`` is the
+        locked one; a join in the locking query is avoided on purpose (a re-check after a
+        lock wait could drop the row if the event link changed).
+        """
+        if local_event_id is None:
+            return None
+        creator: uuid.UUID | None = (
+            await self._session.execute(
+                select(LocalEvent.created_by_user_id).where(LocalEvent.id == local_event_id)
+            )
+        ).scalar_one_or_none()
+        return creator
 
     # ------------------------------------------------------- session and Passport
 
