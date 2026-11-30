@@ -1,8 +1,8 @@
 # PASSPORT-PRESENCE-01 — Validation de présence par un agent affecté (contrat backend)
 
-> **Statut : En cours — lots 01A (`dcf30975`) et 01B (`31aae36e`) fusionnés et déployés
-> sur la Preview, drapeau désactivé ; lot 01C en cours en local (GO du 2026-11-28, ni
-> push ni PR). Aucune activation du drapeau ni des routes sans nouvelle autorisation.**
+> **Statut : En cours — lots 01A (`dcf30975`), 01B (`31aae36e`) et 01C (`14031590`)
+> fusionnés et déployés sur la Preview, drapeau désactivé. Aucune activation du drapeau
+> ni des routes sans nouvelle autorisation.**
 > Ouvert le 2026-11-26 sur
 > décision CTO (GO 0015B). ⛔ **ZONE ROUGE** (jetons porteurs, autorisations, PII,
 > migration). Aucune migration distante, aucun déploiement, aucune activation Preview
@@ -140,20 +140,24 @@ les deux tests de suspension concurrente. Publication `dcf30975..4d0a6004` :
 `git diff --check` OK, 19 fichiers en LF, gitleaks v8.21.2 (digest épinglé) sur les cinq
 commits : aucune fuite.
 
-**État pour 01C (branche locale, code testé `72869318719bd537cf70a6092bf4b328bf2d3395`)** :
-PR non ouverte, GO de publication en attente.
+**État pour 01C (PR #209, tête `624ba445c0f4120e520d8344123eb156bbbcf3e9`, code testé
+`72869318719bd537cf70a6092bf4b328bf2d3395`)** : les cinq conditions sont levées et le GO
+MERGE distinct a été accordé le 2026-12-01. Commit livré : merge commit
+`14031590150710bcd620ae3f345e500d9a73ce04` (voir « Preuves après déploiement de 01C »).
 
-- **Condition 1** (suite Linux/PostgreSQL) : **verte** sur le SHA exact `72869318`.
-  2500 passed, 0 failed, 0 error, 19 skipped et 7 xfailed ; code de sortie pytest 0
-  (détail ci-dessous). Par décision CTO du 2026-11-30, `72869318` reste la référence du
-  code testé ; le commit documentaire qui consigne ces résultats ne modifie que ce ticket.
+- **Condition 1** (suite Linux/PostgreSQL) : **satisfaite**, validée par le CTO le
+  2026-12-01. Suite verte sur le SHA exact `72869318` : 2500 passed, 0 failed, 0 error,
+  19 skipped et 7 xfailed ; code de sortie pytest 0 (détail ci-dessous). `624ba445` ne
+  modifie que ce ticket. Le CTO a accepté l'équivalence du backend entre `72869318` et le
+  résultat simulé de la fusion de `624ba445` sur `ec2f00a7` (nouvelle tête de la base,
+  commit `frontend/` seul) : arbre `backend/` `c81bbea9` identique dans les deux.
 - **Condition 2** (migrations) : **sans objet**. `git diff --name-only 21717d62 72869318`
   (17 fichiers) ne contient aucun fichier Alembic.
 - **Conditions 3 et 4** : **satisfaites** (GO BUILD du 2026-11-27 ; arbitrages E1 à E12
   et règle C5 du 2026-11-28).
-- **Condition 5** (revue sécurité humaine) : contrôles du diff de `72869318` déclarés au
-  vert par le CTO le 2026-11-30 ; approbation explicite à consigner avec le GO de
-  publication.
+- **Condition 5** (revue sécurité humaine) : **satisfaite**. Contrôles du diff de
+  `72869318` déclarés au vert par le CTO le 2026-11-30 ; revue sécurité humaine de 01C
+  approuvée explicitement par le CTO le 2026-12-01.
 
 Suite Linux sur `72869318` :
 
@@ -298,6 +302,10 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-30 | Corrections sur `c886f870` : domaine présence 345 passed, mutations M1–M29 tuées ; pièces v5 transmises en ZIP. Bilan v5 accepté sur le fond par le CTO ; `503 PRESENCE_CONFIRMATION_BUSY` et réessai avec la même clé retenus pour `YUNIMOBILE-0015C`. Revue du diff de `c886f870` : plan de verrous à appliquer aux refus anticipés, chaque référence vérifiée dès le verrou de sa ligne (texte ci-dessous). GO Linux et gitleaks en attente de la revue. |
 | 2026-11-30 | Corrections v6 sur `48aa1a27` : domaine présence 355 passed, mutations M1–M37 tuées. Demande de vérification d'une dépendance indirecte sur le schéma migré (texte ci-dessous) : **interblocage confirmé** sur `48aa1a27`, corrigé (créateur de l'événement dans le plan de verrous). Résultat consigné avant toute suite Linux ou gitleaks, qui restent non lancées. |
 | 2026-11-30 | Revue de `72869318` : contrôles du diff au vert ; GO Linux et gitleaks sur ce SHA (texte ci-dessous). Gitleaks : aucune fuite (30 commits). Suite Linux/PostgreSQL complète sur `72869318719bd537cf70a6092bf4b328bf2d3395` : 2500 passed, 0 failed, 0 error, code de sortie 0 (voir § 3). `72869318` reste la référence du code testé ; ce commit ne modifie que le ticket. Branche locale ; ni push, ni PR avant le GO de publication. |
+| 2026-11-30 | GO de publication (push et brouillon uniquement, texte ci-dessous). Branche poussée avec `624ba445` en tête ; PR #209 ouverte en brouillon vers `feat/c3-videos-refonte-final` (31 commits, 17 fichiers, aucune migration), SHA testé `72869318`, conditions 1 et 5 laissées ouvertes. La base avait avancé à `ec2f00a7` (commit R-PAN, fichiers `frontend/` seuls, sans recouvrement ni conflit). |
+| 2026-12-01 | Le CTO accepte l'équivalence du backend entre `72869318` et la fusion simulée de `624ba445` sur `ec2f00a7`, valide la condition 1 et approuve explicitement la revue sécurité humaine de 01C (condition 5) ; décisions consignées dans la PR #209 (texte ci-dessous). |
+| 2026-12-01 | GO MERGE et GO DEPLOY Preview pour 01C (texte ci-dessous). Contrôles juste avant la fusion : tête `624ba445c0f4120e520d8344123eb156bbbcf3e9`, base `ec2f00a7cc2a983f8dcb86a57b6ca6ddeb16b0dd`, inchangées ; `MERGEABLE` / `CLEAN`. La PR #209, sortie du brouillon, est fusionnée à 2026-11-30T23:14:52Z (00:14:52 heure de Paris le 2026-12-01) par le merge commit `14031590150710bcd620ae3f345e500d9a73ce04` (fusion verrouillée sur la tête attendue, branche conservée). Ses parents sont `ec2f00a7` et `624ba445` ; son arbre (`1bcd6c0a`) est identique à celui de la fusion simulée. Preuves après déploiement : voir ci-dessous. |
+| 2026-12-01 | Branche documentaire `docs/passport-presence-01c-closure` créée depuis `14031590` : consignation de la livraison et des preuves de 01C. Conteneurs de test locaux arrêtés ; worktrees conservés jusqu'à la clôture documentaire. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -352,6 +360,44 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
   démarrage (`Application startup complete`). Le worker et la tâche cron s'exécutent sans
   échec (`j_failed=0`).
 
+### Preuves après déploiement de 01C (Preview, 2026-12-01)
+
+- **Commit livré** : merge commit `14031590150710bcd620ae3f345e500d9a73ce04` de la PR #209
+  (parents `ec2f00a7` et `624ba445`). Backend identique à celui de `72869318`, SHA testé.
+- **Déploiement réellement terminé** : le service backend `unified-media-preview` est en
+  `SUCCESS` sur `14031590` (déploiement créé à 23:14:54Z le 2026-11-30, conteneur démarré
+  à 23:16:30Z ; healthcheck Railway réussi), et le déploiement précédent (`ec2f00a7`) est
+  passé à `REMOVED`. Le service Web `yunicity.review` a aussi été redéployé en `SUCCESS`
+  sur le même commit (déploiement `ec2f00a7` passé à `REMOVED`) ; ce lot ne modifie aucun
+  fichier Web. Le déploiement GitHub de `14031590` est en `success`.
+- **Migrations** : le journal de pré-déploiement montre l'exécution d'Alembic (`Context
+  impl PostgresqlImpl`, `Will assume transactional DDL`) **sans aucune ligne `Running
+  upgrade`**, ni dans le journal de déploiement ni dans celui du build. Le lot ne contient
+  aucune migration.
+- **Révision Alembic `20261126_0068` déduite des journaux** : elle est déduite, comme pour
+  01A et 01B, de ce journal et de l'absence de migration dans le lot. Il n'y a **pas eu
+  de lecture SQL directe** de `alembic_version`.
+- **`/api/v1/health`** : 200. **`/api/v1/ready`** : 200, avec `status: ready`, base `ok`
+  et Redis `ok`.
+- **Routes présence** : 404 `{"detail":"Not Found"}`, réponse identique à celle d'une
+  route inconnue (également sondée), pour :
+  - `POST` et `GET /api/v1/passport/me/presence-session` ;
+  - `GET` et `POST /api/v1/admin/presence/campaigns` ;
+  - les routes agent de 01C : `GET /api/v1/presence/campaigns/assigned`, `POST
+    …/campaigns/{campaign_id}/resolve`, `POST …/campaigns/{campaign_id}/confirmations`,
+    `GET …/campaigns/{campaign_id}/operations/{client_operation_id}` (identifiants
+    fictifs).
+
+  Le journal d'accès de l'application confirme ces codes.
+- **Drapeau et configuration** : aucune variable `PRESENCE_*` n'est définie sur les
+  services Preview, donc `PRESENCE_VALIDATION_ENABLED` vaut `false`. Il est inchangé. Les
+  noms de variables et une empreinte de leurs valeurs (hors variables `RAILWAY_*`), relevés
+  sur les deux services avant puis après la fusion, sont **identiques** : aucune variable
+  ni configuration distante n'a été ajoutée ou modifiée.
+- **Journaux** : aucune ligne `ERROR`, `WARNING`, `CRITICAL` ni `Traceback` après le
+  démarrage (`Application startup complete`). Le worker et la tâche cron s'exécutent sans
+  échec (`j_failed=0`).
+
 ### Arbitrages CTO du lot 01C (2026-11-28) — mot pour mot
 
 « Le cadrage est solide. Je valide l’architecture générale, avec deux ajustements
@@ -393,6 +439,39 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### Publication, conditions et fusion de 01C (2026-11-30 et 2026-12-01) — mot pour mot
+
+GO de publication (2026-11-30) :
+
+« GO publication pour 01C. Pousse la branche avec 624ba445 en tête et ouvre la PR en
+brouillon vers feat/c3-videos-refonte-final. Indique 72869318 comme le SHA testé et précise
+que 624ba445 modifie uniquement le ticket. Laisse les conditions 1 et 5 ouvertes en
+attendant mon approbation explicite. Ce GO couvre le push et le brouillon uniquement. »
+
+Conditions 1 et 5 (2026-12-01) :
+
+« Pour la PR #209, j’accepte l’équivalence du backend entre 72869318, le SHA testé, et le
+résultat simulé de la fusion de 624ba445 sur ec2f00a7. Je valide la condition 1 et
+j’approuve explicitement la revue sécurité humaine de 01C pour la condition 5. Consigne
+ces deux décisions dans la PR. Le GO MERGE fera l’objet d’une décision séparée. »
+
+GO MERGE (2026-12-01) :
+
+« GO MERGE pour la PR #209 et le redéploiement automatique de la Preview. Juste avant la
+fusion, confirme que la tête est toujours 624ba445 et la base ec2f00a7. Si l’un des deux
+SHA a changé, revérifie l’équivalence et rapporte le résultat avant de fusionner. Sinon,
+fusionne en conservant la branche. Garde PRESENCE_VALIDATION_ENABLED=false. Après le
+déploiement, confirme que /api/v1/health et /api/v1/ready répondent 200, que les routes de
+présence répondent 404 et qu’aucune nouvelle migration n’a été appliquée. »
+
+Clôture documentaire (2026-12-01) :
+
+« Crée une branche de documentation depuis 14031590 et ouvre une PR de clôture qui modifie
+uniquement le ticket PASSPORT-PRESENCE-01. Consigne le commit livré, les contrôles Preview
+et le fait que la révision Alembic est déduite des journaux, sans lecture SQL directe.
+Arrête les conteneurs de test locaux ytest-presence-pg et ytest-presence-redis. Conserve
+les worktrees jusqu’à la clôture documentaire. »
 
 ### GO Linux et Gitleaks sur `72869318` (2026-11-30) — mot pour mot
 
