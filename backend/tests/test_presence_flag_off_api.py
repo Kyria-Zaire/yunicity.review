@@ -12,7 +12,13 @@ from collections.abc import Iterator
 import pytest
 from app.core.config import get_settings
 from app.db.session import get_session_factory
-from app.models.presence import PresenceAdminAction, PresenceCampaign, PresenceSession
+from app.models.presence import (
+    PresenceAdminAction,
+    PresenceCampaign,
+    PresenceOperation,
+    PresenceRecord,
+    PresenceSession,
+)
 from app.models.user import User
 from httpx import AsyncClient, Response
 from sqlalchemy import func, select
@@ -23,6 +29,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 BASE = "/api/v1/admin/presence"
 SESSION_URL = "/api/v1/passport/me/presence-session"
+AGENT_BASE = "/api/v1/presence"
 
 
 @pytest.fixture
@@ -45,6 +52,11 @@ def _calls(user_id: uuid.UUID) -> list[tuple[str, str]]:
         ("PUT", f"{BASE}/campaigns/{some_id}/agents/{user_id}"),
         ("PUT", f"{BASE}/users/{user_id}/test-flag"),
         ("POST", SESSION_URL),
+        # 01C agent routes.
+        ("GET", f"{AGENT_BASE}/campaigns/assigned"),
+        ("POST", f"{AGENT_BASE}/campaigns/{some_id}/resolve"),
+        ("POST", f"{AGENT_BASE}/campaigns/{some_id}/confirmations"),
+        ("GET", f"{AGENT_BASE}/campaigns/{some_id}/operations/{uuid.uuid4()}"),
     ]
 
 
@@ -109,11 +121,25 @@ async def test_nothing_is_written_when_off(
         f"{BASE}/users/{target.user_id}/test-flag", json={"is_test": True}, headers=headers
     )
     await auth_client.post(SESSION_URL, headers=auth_header(target.access_token))
+    await auth_client.post(
+        f"{AGENT_BASE}/campaigns/{uuid.uuid4()}/confirmations",
+        json={
+            "client_operation_id": str(uuid.uuid4()),
+            "credential": {"type": "manual", "value": "ABCD-1234"},
+        },
+        headers=auth_header(target.access_token),
+    )
 
     factory = get_session_factory()
     assert factory is not None
     async with factory() as session:
-        for model in (PresenceCampaign, PresenceAdminAction, PresenceSession):
+        for model in (
+            PresenceCampaign,
+            PresenceAdminAction,
+            PresenceSession,
+            PresenceOperation,
+            PresenceRecord,
+        ):
             count = (await session.execute(select(func.count()).select_from(model))).scalar_one()
             assert count == 0, model.__tablename__
         user = await session.get(User, target.user_id)

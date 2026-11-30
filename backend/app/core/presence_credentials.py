@@ -9,19 +9,24 @@ No I/O, no logging. Clear values never leave this module except through
   presented as ``XXXX-XXXX``. It is never derived from the QR token (B7).
 - Storage: ``HMAC-SHA256(pepper, "qr:" + token)`` and
   ``HMAC-SHA256(pepper, "code:" + normalised_code)``; the prefixes separate the domains.
+- Operation fingerprint (01C, E5): ``HMAC-SHA256(pepper, "operation-fingerprint:v1:" +
+  canonical JSON)``, a third, separate domain.
 """
 
 from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
+import uuid
 from dataclasses import dataclass, field
 
 from app.core.presence_constants import (
     PRESENCE_MANUAL_CODE_ALPHABET,
     PRESENCE_MANUAL_CODE_LENGTH,
     PRESENCE_MANUAL_CODE_MAX_INPUT_LENGTH,
+    PRESENCE_OPERATION_FINGERPRINT_DOMAIN,
     PRESENCE_QR_PREFIX,
     PRESENCE_QR_TOKEN_BYTES,
     PRESENCE_QR_TOKEN_LENGTH,
@@ -159,6 +164,31 @@ def issue_credentials(pepper: str) -> IssuedCredentials:
         qr_token_hmac=qr_token_hmac(token, pepper),
         manual_code_hmac=manual_code_hmac(code, pepper),
     )
+
+
+def operation_fingerprint(
+    *, action: str, campaign_id: uuid.UUID, credential: CredentialDigest, pepper: str
+) -> str:
+    """Peppered, versioned fingerprint of a validation request (CTO decision E5 of 01C).
+
+    ``HMAC-SHA256(pepper, "operation-fingerprint:v1:" + canonical JSON)``, the JSON
+    holding ``action``, ``campaign_id``, ``source`` and ``credential_hmac``. Being keyed
+    by the pepper, the stored value cannot be linked back to a session row without it.
+    The ``client_operation_id`` is deliberately excluded: it names the attempt, not its
+    content.
+    """
+    canonical = json.dumps(
+        {
+            "action": action,
+            "campaign_id": str(campaign_id),
+            "credential_hmac": credential.digest,
+            "source": credential.source.value,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=True,
+    )
+    return _hmac_hex(pepper, PRESENCE_OPERATION_FINGERPRINT_DOMAIN, canonical)
 
 
 def credential_digest(credential_type: str, value: str, pepper: str) -> CredentialDigest | None:

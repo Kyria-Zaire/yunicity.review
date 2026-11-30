@@ -178,9 +178,49 @@ Précisions (amendements CTO D1 à D4 de 01B, 2026-11-27) :
 
 ### Agent
 
+Règles communes aux routes agent (arbitrages CTO E1 à E12 et règle C5 de 01C,
+2026-11-28) :
+
+- **Corps lu par un parseur local sécurisé** (C5), jamais par la validation automatique :
+  lecture bornée, décodage JSON et validation dans le domaine présence. Tout corps mal
+  formé (JSON invalide, enveloppe incorrecte, clé inconnue ou manquante, mauvais type,
+  valeur trop longue, `client_operation_id` qui n'est pas un UUID v4) → `422
+  PRESENCE_CREDENTIAL_INVALID`, **sans aucun fragment de la requête** dans la réponse ou
+  les journaux, et sans opération enregistrée.
+- Campagne inconnue ou agent non affecté (ou révoqué) → même `403
+  PRESENCE_AGENT_NOT_ASSIGNED`, sans lecture de l'identifiant ni écriture (E7, E12).
+  - Affectation déjà inactive au contrôle initial : `403` **avant** toute recherche
+    de l'identifiant, y compris au début de chaque nouvelle tentative interne de la
+    confirmation.
+  - Affectation révoquée **pendant** la confirmation (nuance E7 acceptée par le CTO,
+    2026-11-30) : l'identifiant a pu être recherché en interne ; la revérification
+    sous verrou renvoie le même `403` fixe, sans aucune donnée de session dans la
+    réponse et sans écriture.
+- Compte participant indisponible ou Passport non actif → `PASSPORT_NOT_ACTIVE` (E8).
+- Format d'erreur Yunicity conservé (E4) : `{ "detail", "code", "errors", … }` ; les
+  métadonnées `operation_id` et `replayed` sont ajoutées au même niveau pour un refus
+  métier de confirmation enregistré.
+- Ordre des contrôles d'une route `POST` : authentification → débit par agent →
+  lecture bornée du corps → affectation → analyse du corps → débit des codes manuels →
+  traitement. Le corps n'est lu qu'après l'authentification et le débit, n'est analysé
+  qu'après l'affectation, et son contenu brut n'est jamais journalisé.
+- Confirmation : le compte de l'agent est **revérifié sous verrou** au début de la
+  transaction (A1). S'il est devenu indisponible depuis l'authentification, la réponse
+  est celle de l'authentification (`401 UNAUTHORIZED` si le compte n'existe plus, `403
+  ACCOUNT_PENDING_DELETION`, `403 ACCOUNT_SUSPENDED`), sans opération enregistrée.
+- Débit (E11) : 600 / h par agent, partagés entre `resolve`, `confirmations` et la
+  relecture d'opération ; 30 / 10 min par agent pour les identifiants manuels (`resolve`
+  et `confirmations`). Valeurs configurables (`PRESENCE_AGENT_LIMIT_PER_HOUR`,
+  `PRESENCE_MANUAL_CREDENTIAL_LIMIT_PER_10_MIN`), avec défauts : aucune nouvelle variable
+  obligatoire. Redis indisponible → `503`, aucune écriture.
+- Réponses : `Cache-Control: no-store` et `Pragma: no-cache`.
+
 #### `GET /presence/campaigns/assigned`
 
 `[{ "id", "title", "city", "status", "presence_opens_at", "presence_closes_at", "is_test" }]`
+
+Affectations `active` uniquement ; campagnes `archived` exclues ; campagnes `closed`
+visibles comme historique (E9). Tri par `presence_opens_at`.
 
 #### `POST /presence/campaigns/{campaign_id}/resolve`
 
@@ -198,19 +238,73 @@ Réponse 200 (notation : `a | b` = une des valeurs) :
 }
 ```
 
+Données affichées (E6, arbitrage définitif du 2026-11-28). `display_name` et `full_name`
+sont comparés après normalisation : NFC, espaces fusionnés, espaces de bord retirés,
+casse ignorée.
+
+- `display_name` du profil non vide et **différent** de `full_name` : il est renvoyé
+  (normalisé). L'inscription initialise ce champ avec le nom complet : ce cas retombe
+  donc sur la règle suivante.
+- Sinon, `full_name` d'au moins deux mots : `display_name` = **premier mot**, `initial`
+  = première lettre du **dernier mot** (en majuscule).
+- Sinon (`full_name` d'un seul mot ou vide) : `display_name = null` et `initial = null`.
+- `initial` ne dépend que de `full_name` (E6 d'origine) : elle est aussi renvoyée avec
+  un pseudonyme, dès que `full_name` compte au moins deux mots.
+- `full_name` n'est **jamais** renvoyé tel quel.
+- `passport_masked` = `•••• ` suivi des **quatre derniers** caractères du numéro de
+  Passport, `null` si le numéro en compte moins de quatre ; il reste le moyen de
+  distinguer le participant.
+
+Lecture seule, sans verrou ni audit en base. Mêmes contrôles et même ordre que la
+confirmation. Refus **sans aperçu** (erreur) : campagne non ouverte (`409`), hors fenêtre
+(`409`), identifiant inconnu (`422`), expiré (`410`), auto-validation (`403`), Passport ou
+compte inactif (`403`), identifiant déjà consommé sans présence dans cette campagne
+(`409`). Réponse **200 avec aperçu** : inscription absente (`eligible: false`,
+`reason_code: PRESENCE_NOT_REGISTERED`), annulée (`eligible: false`, `reason_code:
+PRESENCE_REGISTRATION_CANCELLED`), présence déjà enregistrée (`presence_status:
+already_present`, `eligible: false`, `reason_code: null`), ou éligible.
+
 #### `POST /presence/campaigns/{campaign_id}/confirmations`
 
 Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "manual", "value": "…" } }`
 
 - 201 : `{ "operation_id", "result": "posted", "presence_id", "validated_at", "replayed": false }`
 - 200 : `{ "operation_id", "result": "already_processed", "presence_id", "validated_at", "replayed": false }`
-- 4xx : `{ "code", "message", "operation_id" }` (refus métier enregistré)
-- Rejeu (même clé, même charge) : statut et corps d'origine, `replayed: true`.
+- `validated_at` est l'instant de consommation de l'identifiant, toujours compris dans la
+  fenêtre de présence (`presence_opens_at <= validated_at < presence_closes_at`).
+- 4xx (refus métier enregistré, E3 et E4) : `{ "detail", "code", "errors", "operation_id",
+  "replayed": false }`.
+- Rejeu (même clé, même charge) : statut et corps d'origine, `replayed: true`, y compris
+  pour un refus. **Chaque nouveau scan utilise une nouvelle `client_operation_id`** (E3).
+  L'identité de la réponse rejouée est garantie, **sauf pour les références effacées
+  ultérieurement au titre de la suppression des données** : si la présence a disparu
+  avec le compte du participant, le rejeu renvoie `presence_id: null`.
+- Un rejeu exige toujours un agent autorisé **au moment du rejeu**, y compris après une
+  course sur la même clé : compte supprimé → `401 UNAUTHORIZED`, compte suspendu ou en
+  suppression → `403` (codes de l'authentification), affectation révoquée → `403
+  PRESENCE_AGENT_NOT_ASSIGNED`. Aucune écriture dans ces cas.
+- `503 PRESENCE_CONFIRMATION_BUSY` (décision CTO du 2026-11-30) : des modifications
+  staff concurrentes ont empêché de stabiliser la confirmation après deux nouvelles
+  tentatives internes. Corps `{ "detail", "code", "errors" }`, sans
+  `operation_id` : **rien n'est enregistré** (aucune opération, aucune présence) et
+  l'identifiant n'est **pas consommé**. Le client **réessaie avec la même
+  `client_operation_id`** et le même identifiant : c'est une première demande pour le
+  serveur. Pas d'en-tête `Retry-After` (le format d'erreur global n'est pas modifié).
+- Une session expirée encore présente renvoie `410 PRESENCE_CREDENTIAL_EXPIRED` ; déjà
+  purgée par l'émission 01B, `422 PRESENCE_CREDENTIAL_INVALID`. Le client traite les deux
+  par un nouveau scan (E2).
+- `is_test` : aucun blocage dans 01C entre participant et campagne ; suivi obligatoire
+  avant le pilote réel (E10).
 
 #### `GET /presence/campaigns/{campaign_id}/operations/{client_operation_id}`
 
 200 `{ "operation_id", "result", "reason_code", "presence_id", "recorded_at" }` ou 404
-`PRESENCE_OPERATION_NOT_FOUND`. Restreint à l'agent auteur de l'opération.
+`PRESENCE_OPERATION_NOT_FOUND`. Restreint à l'agent auteur de l'opération, dont
+l'affectation doit être `active` (E12) : la clé d'un autre agent répond 404.
+
+**Consommateur mobile (E4, E12)** : ce contrat (format d'erreur, nouvelle clé par scan,
+`EXPIRED` ou `INVALID` → nouveau scan, état `uncertain` relevé par cette route, agent
+révoqué sans relecture) est à reporter dans `YUNIMOBILE-0015C`.
 
 ### Staff (`moderation.manage` ou `system.admin`)
 
@@ -251,6 +345,7 @@ Corps : `{ "client_operation_id": "<uuid v4>", "credential": { "type": "qr" | "m
 | `ACCOUNT_PENDING_DELETION` (existant, authentification) | 403 |
 | `RATE_LIMIT_BACKEND_UNAVAILABLE` (existant) | 503 |
 | `PRESENCE_SESSION_UNAVAILABLE` | 503 |
+| `PRESENCE_CONFIRMATION_BUSY` (confirmation, réessayable avec la même clé) | 503 |
 
 `ORGANIZATION_NOT_FOUND` et `EVENT_NOT_FOUND` : création de campagne avec une organisation
 ou un événement inexistant. `USER_NOT_FOUND` : inscription, affectation ou `is_test` visant
@@ -332,6 +427,12 @@ staff (amendement CTO, 2026-11-26).
 | 2026-11-27 | GO BUILD formel (CTO, Product Authority et Architecture Authority) : statut **APPROVED**, phase **BUILD** ; six gates § 13 approuvées individuellement et cochées, preuves et réserves consignées ; `PRESENCE_CAMPAIGN_NOT_FOUND` (404) approuvé dans le contrat. Ni fusion ni déploiement Preview autorisés. |
 | 2026-11-27 | Amendements CTO D1 à D4 du lot 01B (§ 3, § 6, § 7) : plafond de 3 sessions vivantes et `429 PRESENCE_SESSION_LIMIT_REACHED` avec `Retry-After` ; `REDIS_URL` obligatoire si le drapeau est actif ; limite par IP de 600 / h, secondaire uniquement ; horloge `clock_timestamp()`. Codes documentés : `PASSPORT_NOT_FOUND`, `RATE_LIMIT_BACKEND_UNAVAILABLE` (existants) et `PRESENCE_SESSION_UNAVAILABLE`. Statut et phase **inchangés**. |
 | 2026-11-27 | Corrections de la revue 01B (option A du CTO). P3-1 : domaine `presence-ip:` pour la clé IP et exigences sur `RATE_LIMIT_KEY_PEPPER` (§ 7). P3-2 : codes `403 ACCOUNT_SUSPENDED` et `403 ACCOUNT_PENDING_DELETION` documentés (§ 6). Statut et phase **inchangés**. |
+| 2026-11-28 | Arbitrages CTO E1 à E12 et règle C5 du lot 01C (§ 6) : parseur local sans écho, format d'erreur Yunicity avec `operation_id` et `replayed`, nouvelle clé par scan, `EXPIRED` / `INVALID`, données affichées par `resolve`, liste `assigned`, débits agent, `is_test` sans blocage, contrat à reporter dans `YUNIMOBILE-0015C`. Statut et phase **inchangés**. |
+| 2026-11-28 | Arbitrage CTO E6 définitif (§ 6) : `display_name` du profil ignoré s'il est égal au nom complet normalisé ; `display_name` et `initial` à `null` pour un nom d'un seul mot ; jamais `full_name`. Choix de conception validés : `403` sans aperçu pour un participant inactif, ordre de lecture et d'analyse du corps, rejeu avec `presence_id: null` après suppression des données. Statut et phase **inchangés**. |
+| 2026-11-28 | Revue CTO de `e824f6bb` : O1 (erreurs aplaties) et O2 (initiale avec pseudonyme) confirmés, déjà décrits au § 6. Correction P1 : `validated_at` = instant de consommation, toujours dans la fenêtre (§ 6). Statut et phase **inchangés**. |
+| 2026-11-28 | Revue CTO de `ab596b53`, A1 option C : compte de l'agent revérifié sous verrou au début de la confirmation, avec les réponses de l'authentification et sans opération (§ 6). Statut et phase **inchangés**. |
+| 2026-11-29 | Revue CTO de `19b7f6c7` : un rejeu, y compris après une course sur la même clé, exige un agent autorisé au moment du rejeu (§ 6). Statut et phase **inchangés**. |
+| 2026-11-30 | Décisions CTO sur `466f9360` (§ 6) : code dédié `503 PRESENCE_CONFIRMATION_BUSY`, sans écriture, réessayable avec la même `client_operation_id` (aucun code existant ne décrit ce cas) ; nuance E7 pour une révocation concurrente. Statut et phase **inchangés**. |
 
 # 13. BMAD
 

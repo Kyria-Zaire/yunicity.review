@@ -1,8 +1,8 @@
 # PASSPORT-PRESENCE-01 — Validation de présence par un agent affecté (contrat backend)
 
 > **Statut : En cours — lots 01A (`dcf30975`) et 01B (`31aae36e`) fusionnés et déployés
-> sur la Preview, drapeau désactivé ; lot 01C non démarré (cadrage à venir). Aucune
-> activation du drapeau ni des routes sans nouvelle autorisation.**
+> sur la Preview, drapeau désactivé ; lot 01C en cours en local (GO du 2026-11-28, ni
+> push ni PR). Aucune activation du drapeau ni des routes sans nouvelle autorisation.**
 > Ouvert le 2026-11-26 sur
 > décision CTO (GO 0015B). ⛔ **ZONE ROUGE** (jetons porteurs, autorisations, PII,
 > migration). Aucune migration distante, aucun déploiement, aucune activation Preview
@@ -140,6 +140,49 @@ les deux tests de suspension concurrente. Publication `dcf30975..4d0a6004` :
 `git diff --check` OK, 19 fichiers en LF, gitleaks v8.21.2 (digest épinglé) sur les cinq
 commits : aucune fuite.
 
+**État pour 01C (branche locale, code testé `72869318719bd537cf70a6092bf4b328bf2d3395`)** :
+PR non ouverte, GO de publication en attente.
+
+- **Condition 1** (suite Linux/PostgreSQL) : **verte** sur le SHA exact `72869318`.
+  2500 passed, 0 failed, 0 error, 19 skipped et 7 xfailed ; code de sortie pytest 0
+  (détail ci-dessous). Par décision CTO du 2026-11-30, `72869318` reste la référence du
+  code testé ; le commit documentaire qui consigne ces résultats ne modifie que ce ticket.
+- **Condition 2** (migrations) : **sans objet**. `git diff --name-only 21717d62 72869318`
+  (17 fichiers) ne contient aucun fichier Alembic.
+- **Conditions 3 et 4** : **satisfaites** (GO BUILD du 2026-11-27 ; arbitrages E1 à E12
+  et règle C5 du 2026-11-28).
+- **Condition 5** (revue sécurité humaine) : contrôles du diff de `72869318` déclarés au
+  vert par le CTO le 2026-11-30 ; approbation explicite à consigner avec le GO de
+  publication.
+
+Suite Linux sur `72869318` :
+
+- source : `git archive 72869318719bd537cf70a6092bf4b328bf2d3395` (identifiant de commit
+  inscrit dans l'archive identique), SHA-256 de l'archive
+  `60fbc031d71f35a1c1a9a6c7ba143746e7e733c3d0892af4989ae2c2e44c383b` ;
+- conteneurs neufs épinglés par digest, identiques à 01A et 01B :
+  `postgis/postgis:16-3.4@sha256:44126d872ac91993766c341e369c539e8196614321765d36a6f1bab0419a5fa5`,
+  `redis:7-alpine@sha256:8b81dd37ff027bec4e516d41acfbe9fe2460070dc6d4a4570a2ac5b9d59df065` ;
+  Python 3.12.14 (`python:3.12-slim` épinglé), dépendances par `uv sync --frozen` ;
+- commande : `python -m pytest -p no:cacheprovider -q -rfEs` (dossier `backend`) ;
+  pytest 16:53:02Z → 22:36:21Z (5 h 43 min 19 s), sans suspension de l'hôte ;
+- résultat : **2500 passed, 0 failed, 0 error, 19 skipped, 7 xfailed**, code de sortie 0.
+  Les 19 skips sont les tests d'intégration conditionnés par `DATABASE_URL` /
+  `TEST_DATABASE_URL` ou par une fabrique de session absente, comme pour 01A et 01B
+  (mêmes nombres de skips et d'xfails) ;
+- 84 avertissements, aucun émis par le code applicatif du lot : 18 viennent du nouveau
+  module `test_presence_validation_migrated_schema.py`, qui reconstruit le schéma par
+  Alembic à chacun de ses 6 tests (causes préexistantes : `path_separator` absent
+  d'`alembic.ini`, `SAWarning` « geography » des migrations 0053 et 0054) ; les 66 autres
+  viennent de fichiers de test hors de ce lot.
+
+Gitleaks sur `72869318` : **aucune fuite**. Gitleaks v8.21.2 (digest
+`sha256:0e99e8821643ea5b235718642b93bb32486af9c8162c8b8731f7cbdc951a7f46`), plage
+`21717d62..72869318`, configuration du dépôt (`.gitleaks.toml`, `.gitleaksignore`,
+inchangés dans le lot), `--redact` : 30 commits analysés, rapport JSON vide (`[]`), code de
+sortie 0. Publication `21717d62..72869318` : `git diff --check` OK, 17 fichiers en LF,
+aucun binaire, aucune URL ajoutée hors de la base `http://test` des tests ASGI.
+
 Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur propre PR.
 
 **Base 01A (D5, dérogation approuvée sous contrôle)** : la branche du lot 01A part de
@@ -180,6 +223,33 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
     ligne partielle ;
   - suspension concurrente du Passport testée dans les deux ordres de verrouillage ;
   - aucun secret, code manuel ni QR en clair dans les logs, Redis, erreurs ou colonnes.
+- [ ] 01C (arbitrages CTO E1 à E12 et règle C5, 2026-11-28) :
+  - ordre unique des verrous (ADR § 7, ordre réellement implémenté après la revue de
+    `19b7f6c7`) : compte de l'agent `FOR SHARE` et revérifié → découverte sans verrou
+    (affectation contrôlée avant toute recherche de session) → compte du participant →
+    comptes référencés par les lignes à verrouiller → affectation → campagne → Passport
+    `FOR UPDATE` → session relue `FOR UPDATE` → inscription ; tout compte référencé
+    verrouillé avant sa ligne, sur tous les chemins (refus anticipés et rejeux compris,
+    revue de `c886f870`), y compris le créateur de l'événement lié à la campagne
+    (dépendance indirecte, revue de `48aa1a27`) ; chaque ligne vérifiée dès son verrou, référence modifiée →
+    nouvelle tentative avant l'attente du verrou suivant ; `403` d'une affectation
+    révoquée prioritaire ; au-delà de deux redémarrages, rollback et `503
+    PRESENCE_CONFIRMATION_BUSY` réessayable avec la même clé (décision du
+    2026-11-30) ; aucune session verrouillée avant le Passport ;
+  - nuance E7 : affectation déjà inactive → `403` avant toute recherche, à chaque
+    tentative ; révocation concurrente → même `403` fixe sous verrou, sans écriture ;
+  - rejeu après un conflit d'unicité réautorisé sous verrou (compte de l'agent puis
+    affectation) ;
+  - une seule lecture de `clock_timestamp()` après le dernier verrou, sur laquelle
+    fenêtre, expiration et états sont évalués ; consommation atomique bornée par
+    l'expiration et la fenêtre (revue P1) ;
+  - refus métier persistés en `rejected` ; aucune opération pour authentification,
+    affectation, débit, Redis indisponible, clé réutilisée ou corps mal formé ;
+  - empreinte HMAC `operation-fingerprint:v1:` ; aucun condensat rattachable sans poivre ;
+  - parseur local sécurisé : `422 PRESENCE_CREDENTIAL_INVALID` sans écho (chaîne trop
+    longue, objet, liste, nombre, enveloppe incorrecte, JSON malformé avec marqueur) ;
+  - `resolve` minimisé (E6) ; liste `assigned` sans campagnes archivées (E9) ; débits
+    agent et manuel configurables (E11) ; aucune migration.
 
 ## 5. Hors périmètre
 
@@ -216,6 +286,18 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-28 | PR #207 ouverte en brouillon vers `feat/c3-videos-refonte-final` (5 commits, 19 fichiers, aucune migration). Le CTO approuve la revue finale technique et la revue sécurité humaine de 01B sur `4d0a6004`, sans P0, P1 ni P2 ; aucun GO MERGE à ce stade. |
 | 2026-11-28 | GO MERGE et GO DEPLOY Preview pour 01B. Contrôles juste avant la fusion : tête `4d0a6004e7dbf2b952bbc29655c48e2288fc7f4b`, base `dcf309753435ad57193e4ddb1a8914fe0ef2e9b1`, `MERGEABLE` / `CLEAN`. La PR #207 est fusionnée à 03:12:13Z par le merge commit `31aae36ebabb3ad367e1310b4a51876e92f7390c` (fusion verrouillée sur la tête attendue, branche conservée). Ses parents sont `dcf30975` et `4d0a6004`, et son arbre est identique à celui de `4d0a6004`. Preuves après déploiement : voir ci-dessous. |
 | 2026-11-28 | Branche documentaire `docs/passport-presence-01b-closure` créée depuis `31aae36e` : consignation des preuves de 01B et correction du P3 documentaire du § 3 (nom de branche réel `feature/passport-presence-01b`). Lot 01C non démarré. |
+| 2026-11-28 | GO MERGE de la PR documentaire #208 : merge commit `21717d6240b361139c30160d38106a613a6c8d98`, redéploiement Preview conforme (aucune migration, routes présence 404, configuration inchangée). Nettoyage local autorisé effectué. |
+| 2026-11-28 | Cadrage 01C présenté (audit en lecture seule, écarts C1 à C5). Arbitrages CTO E1 à E12 et règle C5 (texte ci-dessous). GO 01C **en local** : branche `feature/passport-presence-01c-validation` depuis `21717d62`. Amendements ADR (§ 5, § 7, § 8, § 9) et PRD (§ 6). Ni push, ni PR, ni fusion, ni déploiement, ni activation sans nouveau GO. |
+| 2026-11-28 | Lot 01C implémenté en local jusqu'à `18e28118` et rapport présenté. Arbitrage CTO E6 définitif (option A complétée) et validation des trois choix de conception (texte ci-dessous) ; amendement du PRD (§ 6). Suite autorisée en local : correction E6 en commit atomique, tests ciblés, analyse statique, mutations, auto-revue de `21717d62..HEAD`, rapport de sécurité. Suite Linux et gitleaks reportées après la revue humaine du diff final. Ni push, ni PR, ni déploiement, ni activation. |
+| 2026-11-28 | Corrections E6 (`60654844`), `Content-Length` non ASCII (`ea185ed0`) et ADR (`e824f6bb`). Domaine présence sur `e824f6bb` : 307 passed. Revue CTO de `e824f6bb` : O1 et O2 confirmés, **NO-GO** pour publication (P1 horloge périmée après le dernier verrou, P2 course sur la désactivation du compte ; texte ci-dessous). Audit de l'ordre des verrous des flux de suspension et de suppression ; corrections P1 et P2 en local, amendement de l'ordre E1 proposé (ADR § 7). Ni suite Linux, ni gitleaks, ni push, ni PR. |
+| 2026-11-28 | Corrections P1 (`fcd8a64d`), P2 (`6a96e598`) et preuves (`ab596b53`) : domaine présence 322 passed, mutations M1–M17 tuées. Revue CTO de `ab596b53` : ordre « compte participant avant Passport » **validé** ; constat A1 (suppression définitive de l'agent pendant sa confirmation : interblocage), **option C** retenue (texte ci-dessous). `ab596b53` n'est plus le SHA définitif. Ni suite Linux, ni gitleaks, ni push, ni PR. |
+| 2026-11-28 | Correction A1 option C (`19b7f6c7`) : domaine présence 329 passed, mutations M1–M20 tuées. Pièces v3 préparées pour la revue. |
+| 2026-11-29 | Revue CTO de `19b7f6c7` : deux P2 (ordre des verrous pour les comptes référencés en `SET NULL` ; autorisation du rejeu après le conflit d'unicité). GO de correction locale (texte ci-dessous). ADR § 7 mis à jour avec l'ordre réellement implémenté. Ni suite Linux, ni gitleaks, ni push, ni PR. |
+| 2026-11-29 | Corrections sur `466f9360` (4 commits depuis `19b7f6c7`) : domaine présence 340 passed, mutations M1–M25 tuées. Pièces v4 préparées pour la revue. |
+| 2026-11-30 | Décisions CTO sur `466f9360` (texte ci-dessous) : `503 PRESENCE_CONFIRMATION_BUSY` au-delà de deux redémarrages, nuance E7 consignée (ADR § 5, § 7, § 9 ; PRD § 6). GO local ; ni suite Linux, ni gitleaks, ni publication. |
+| 2026-11-30 | Corrections sur `c886f870` : domaine présence 345 passed, mutations M1–M29 tuées ; pièces v5 transmises en ZIP. Bilan v5 accepté sur le fond par le CTO ; `503 PRESENCE_CONFIRMATION_BUSY` et réessai avec la même clé retenus pour `YUNIMOBILE-0015C`. Revue du diff de `c886f870` : plan de verrous à appliquer aux refus anticipés, chaque référence vérifiée dès le verrou de sa ligne (texte ci-dessous). GO Linux et gitleaks en attente de la revue. |
+| 2026-11-30 | Corrections v6 sur `48aa1a27` : domaine présence 355 passed, mutations M1–M37 tuées. Demande de vérification d'une dépendance indirecte sur le schéma migré (texte ci-dessous) : **interblocage confirmé** sur `48aa1a27`, corrigé (créateur de l'événement dans le plan de verrous). Résultat consigné avant toute suite Linux ou gitleaks, qui restent non lancées. |
+| 2026-11-30 | Revue de `72869318` : contrôles du diff au vert ; GO Linux et gitleaks sur ce SHA (texte ci-dessous). Gitleaks : aucune fuite (30 commits). Suite Linux/PostgreSQL complète sur `72869318719bd537cf70a6092bf4b328bf2d3395` : 2500 passed, 0 failed, 0 error, code de sortie 0 (voir § 3). `72869318` reste la référence du code testé ; ce commit ne modifie que le ticket. Branche locale ; ni push, ni PR avant le GO de publication. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -269,6 +351,398 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 - **Journaux** : aucune ligne `ERROR`, `WARNING`, `CRITICAL` ni `Traceback` après le
   démarrage (`Application startup complete`). Le worker et la tâche cron s'exécutent sans
   échec (`j_failed=0`).
+
+### Arbitrages CTO du lot 01C (2026-11-28) — mot pour mot
+
+« Le cadrage est solide. Je valide l’architecture générale, avec deux ajustements
+importants sur l’expiration et la protection des réponses 422. »
+
+| Décision | Arbitrage |
+|---|---|
+| **E1** | **Validée.** Ordre unique : affectation → campagne → recherche sans verrou → Passport `FOR UPDATE` → nouvelle lecture de session `FOR UPDATE` → inscription. Aucune session ne doit être verrouillée avant le Passport. |
+| **E2** | **Validée avec précision.** Après le verrou Passport, la session doit être relue et tous ses états réévalués avec `clock_timestamp()`. Une session expirée encore présente renvoie `EXPIRED`; si 01B l’a déjà purgée, elle renvoie `INVALID`. Le mobile traite les deux par un nouveau scan. |
+| **E3** | **Validée.** Les refus métier listés sont persistés en `rejected`. Authentification, affectation, débit, indisponibilité Redis, réutilisation incorrecte d’une clé et identifiant mal formé ne créent aucune opération. Chaque nouveau scan utilise un nouveau `client_operation_id`. |
+| **E4** | **Validée.** Conserver le format Yunicity `{detail, code, errors, metadata}` avec `operation_id` et `replayed` dans `metadata`. Amender le PRD et signaler ce contrat à YUNIMOBILE-0015C. |
+| **E5** | **Validée avec durcissement.** Utiliser un HMAC versionné et séparé, par exemple `operation-fingerprint:v1:` sur le JSON canonique contenant `action`, `campaign_id`, `source` et `credential_hmac`. Aucun condensat permettant un rattachement sans le poivre ne doit être stocké. |
+| **E6** | **Validée.** `display_name` public non vide, sinon premier mot normalisé de `full_name`; initiale du dernier mot uniquement s’il existe au moins deux mots; jamais le nom complet. `passport_masked` expose uniquement les quatre derniers caractères; si le numéro fait moins de quatre caractères, renvoyer `null`. |
+| **E7** | **Validée.** Campagne inconnue ou agent non affecté : même 403 `PRESENCE_AGENT_NOT_ASSIGNED`, sans lecture de l’identifiant ni écriture. |
+| **E8** | **Validée.** Compte participant indisponible ou Passport non actif : `PASSPORT_NOT_ACTIVE`. |
+| **E9** | **Validée.** Affectations actives, campagnes archivées exclues. Les campagnes fermées peuvent rester visibles comme historique. |
+| **E10** | **Validée pour 01C.** Aucun blocage selon `is_test`, mais le suivi devient obligatoire avant le pilote réel. |
+| **E11** | **Validée pour le pilote.** 600/h par agent, partagés entre `resolve`, `confirm` et lecture d’opération; 30/10 min pour les identifiants manuels. Valeurs configurables avec défauts, aucune nouvelle variable obligatoire. |
+| **E12** | **Validée.** Un agent révoqué ne peut plus relire ses opérations. Le contrat mobile doit gérer l’état `uncertain`. |
+
+Règle obligatoire pour C5, mot pour mot :
+
+« Le simple champ Pydantic `str` sans `max_length` ne suffit pas : Pydantic peut encore
+recopier une valeur rejetée lorsqu’elle a un mauvais type.
+
+La route doit utiliser un **parseur local sécurisé**, sans modifier globalement FastAPI :
+
+- lecture bornée du corps de la requête ;
+- décodage JSON et validation contrôlés dans le domaine présence ;
+- aucune erreur Pydantic brute renvoyée ;
+- aucun corps, jeton, code ou fragment de valeur dans les réponses, journaux ou traces ;
+- réponse contrôlée `422 PRESENCE_CREDENTIAL_INVALID`;
+- tests avec chaîne trop longue, objet, liste, nombre, enveloppe incorrecte et JSON
+  syntaxiquement malformé contenant un marqueur secret.
+
+L’OpenAPI peut décrire le schéma attendu séparément, mais ne doit pas réintroduire la
+validation automatique qui fait écho à la donnée. »
+
+« GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
+déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
+restent intacts. »
+
+### GO Linux et Gitleaks sur `72869318` (2026-11-30) — mot pour mot
+
+« GO pour lancer la suite Linux complète et Gitleaks sur 72869318. Consigne le SHA complet
+et les résultats. Attends le GO de publication avant le push ou l’ouverture de la PR. »
+
+« Les contrôles du diff sont au vert. La suite Linux tourne sur `72869318`. Laisse le PC
+branché, couvercle ouvert et veille désactivée jusqu’au résumé final de pytest.
+
+Pour le **GO de publication**, il reste à consigner le résultat complet de pytest et le
+verdict explicite de Gitleaks sur le même SHA. Si la mise à jour du ticket crée un nouveau
+commit, conserve `72869318` comme référence du code testé. D’ici là, on garde la branche
+locale. »
+
+Résultats : § 3, « État pour 01C ».
+
+### Demande sur `48aa1a27` (2026-11-30) — mot pour mot
+
+« Sur 48aa1a27, vérifie ce scénario avec un test PostgreSQL ciblé sur le schéma migré. La
+campagne est liée à un événement dont le créateur devient éditeur de l’inscription après
+la lecture initiale. Vérifie si sa suppression définitive peut interbloquer avec la
+confirmation. Si le test confirme le cycle, couvre cette dépendance indirecte avant de
+verrouiller les lignes métier et vérifie que les deux transactions se terminent. Préserve
+le 403 prioritaire et les deux redémarrages maximum. Consigne le résultat avant de lancer
+la suite Linux ou Gitleaks. »
+
+Résultat :
+
+- **Schéma migré.** Le test reconstruit la base par `alembic upgrade head` depuis un
+  schéma vide (le reste de la suite utilise `create_all`). Chaîne indirecte relevée dans
+  le catalogue : `users` →(`CASCADE`) `local_events.created_by_user_id` →(`SET NULL`)
+  `presence_campaigns.local_event_id`.
+- **Cycle confirmé sur `48aa1a27`.** La confirmation tient la campagne et attend le
+  Passport ; la suppression du créateur met à `NULL` l'auteur de l'inscription, puis
+  attend la campagne ; la confirmation attend alors l'inscription. PostgreSQL détecte
+  l'interblocage (`deadlock detected`) et annule la suppression. Le cycle se produit
+  dans l'ordre des déclencheurs du schéma migré **et** dans l'ordre inverse (contrainte
+  recréée), ordre qui dépend des OID d'une base donnée.
+- **Correctif.** Le créateur de l'événement est une référence de la campagne : lu à la
+  découverte, verrouillé avec les autres comptes avant l'affectation et la campagne,
+  revérifié dès le verrou de la campagne. Les deux transactions se terminent : la
+  confirmation (`201`, sans redémarrage) puis la suppression (événement supprimé,
+  références mises à `NULL`).
+- **Inchangés** : `403` prioritaire d'une affectation révoquée et limite de deux
+  redémarrages (tests et mutants existants).
+- **Garde** : une seconde chaîne indirecte existe (`passports` → `presence_sessions`),
+  déjà couverte (participant verrouillé d'abord, Passport avant ses sessions). Un test du
+  catalogue migré échoue si une nouvelle chaîne apparaît.
+
+### Demande après la revue de `c886f870` (2026-11-30) — mot pour mot
+
+« applique le plan de verrous aussi aux refus anticipés et vérifie chaque référence dès
+l’acquisition du verrou de sa ligne, avant d’attendre le suivant. Ajoute des tests
+PostgreSQL ciblés pour les deux chemins, en conservant les réponses 403 attendues et
+l’absence de consommation en cas d’échec. Fige ensuite le nouveau SHA pour la revue. »
+
+Application (ADR § 7) :
+
+- refus anticipés (affectation inactive, campagne fermée ou hors fenêtre, identifiant
+  inconnu) : auteur de l'affectation et créateur de la campagne verrouillés avant ces
+  lignes ;
+- même règle pour les rejeux (opération existante, rejeu après un conflit d'unicité),
+  qui verrouillent aussi l'affectation : le principe « tout compte référencé avant sa
+  ligne » couvre tous les chemins. Le rejeu après un conflit d'unicité passe par la
+  boucle de tentatives, donc par la même limite ;
+- chaque ligne verrouillée (affectation, campagne, Passport, session, inscription) est
+  vérifiée aussitôt ; une référence hors du plan relance la tentative avant l'attente du
+  verrou suivant ;
+- une affectation révoquée sous son verrou donne `403` avant la vérification de son
+  auteur : ce refus n'écrit rien et n'attend aucun autre verrou. Il garde ainsi sa
+  priorité à la dernière tentative, comme l'a confirmé le CTO dans son bilan de la v5.
+
+### GO local après la revue de `466f9360` (2026-11-30) — mot pour mot
+
+« GO local sur PASSPORT-PRESENCE-01C, depuis 466f9360. Remplace la tentative non vérifiée
+après deux redémarrages par un rollback et une 503 réessayable. Documente le code et la
+réutilisation de la même clé d’idempotence. Ajoute un test déterministe qui atteint la
+limite et vérifie zéro présence, zéro opération et zéro consommation.
+
+Consigne la nuance E7 dans l’ADR et le PRD. Couvre l’affectation déjà inactive au contrôle
+initial, la révocation pendant la confirmation et la révocation avant une nouvelle
+tentative. Garde les garanties du rejeu après conflit d’unicité, de T1 et de T2.
+
+Rejoue les tests ciblés, la suite présence, Ruff, mypy strict et git diff --check. Fournis
+le nouveau SHA, le delta depuis 19b7f6c7, le rapport actualisé et le manifeste SHA-256. La
+suite Linux, Gitleaks et la publication restent hors de ce GO. »
+
+Décisions détaillées transmises avec ce GO, mot pour mot :
+
+« 1. Arrêter la confirmation si les références ne se stabilisent pas. Garde la limite de
+deux redémarrages. Si une référence change encore, annule la transaction et renvoie une
+503 réessayable, sans enregistrer d’opération ni consommer la session. Réutilise un code
+existant s’il décrit ce cas. Sinon, je recommande d’autoriser un code dédié, documenté
+dans le PRD. Le client doit pouvoir réessayer avec la même clé d’idempotence.
+
+2. Accepter la nuance E7 pour une révocation concurrente. Une affectation déjà inactive au
+contrôle initial doit toujours donner 403 avant toute recherche de session. Si elle est
+révoquée pendant la requête, j’accepte la lecture interne issue du contrôle initial, à
+condition que la revérification sous verrou renvoie 403, sans donnée de session dans la
+réponse ni écriture. Documente cette distinction dans l’ADR et le PRD, et vérifie qu’elle
+s’applique aussi après chaque redémarrage. »
+
+Application : aucun code existant ne décrit ce cas (`RATE_LIMIT_BACKEND_UNAVAILABLE` :
+Redis indisponible ; `PRESENCE_SESSION_UNAVAILABLE` : émission 01B). Code dédié `503
+PRESENCE_CONFIRMATION_BUSY`, documenté au PRD § 6.
+
+### GO de correction locale après la revue de `19b7f6c7` (2026-11-29) — mot pour mot
+
+« GO pour corriger en local les deux P2 relevés sur PASSPORT-PRESENCE-01C.
+
+Repars du SHA 19b7f6c7e60a07ac91dad9477bb37dfc2b79d1cc. Vérifie la branche et l’état du
+worktree, puis relis CLAUDE.md, le ticket, l’ADR § 7 et § 9 et le PRD § 6. Préserve le
+travail existant.
+
+1. P2 — Ordre des verrous quand le participant cumule plusieurs rôles
+
+Le verrou du compte agent en premier règle A1 dans les cas couverts. Il reste un cas où la
+confirmation verrouille la campagne ou l’affectation avant le compte du participant, alors
+que la suppression définitive de ce compte suit l’ordre inverse à cause des références ON
+DELETE SET NULL.
+
+Vérifie dans la migration 0067 les références concernées, notamment
+presence_campaigns.created_by_user_id et presence_agent_assignments.changed_by_user_id.
+Corrige l’ordre des verrous en tenant compte du cycle complet. Préserve le contrôle de
+l’affectation avant toute recherche de session, l’ordre Passport → session et les
+garanties T1/T2. Toute décision fondée sur une lecture préalable doit être revérifiée
+sous les verrous de la transaction.
+
+Ajoute des tests PostgreSQL déterministes dans les deux ordres pour un participant qui a
+créé la campagne et pour un participant qui a modifié l’affectation de l’agent. Vérifie
+la fin des deux transactions, l’absence d’interblocage et l’état final des présences,
+opérations et sessions. Utilise une synchronisation explicite ou l’observation des
+attentes PostgreSQL.
+
+2. P2 — Autorisation après le rollback du conflit d’unicité
+
+Dans _replay_committed(), la transaction précédente a libéré ses verrous. Reprends le
+contrôle du compte agent puis de l’affectation dans la nouvelle transaction, avant de
+relire ou de renvoyer l’opération. Réutilise la logique du chemin normal si possible.
+
+Couvre le rejeu autorisé, la révocation de l’affectation et la suppression du compte entre
+le rollback et la relecture. Attendus : rejeu idempotent pour l’agent autorisé, 403 pour
+l’affectation révoquée, 401 pour le compte supprimé. Aucune écriture supplémentaire et
+aucun 500 dans ces cas.
+
+Livraison attendue
+
+- Commits locaux ciblés et mise à jour de l’ADR et du ticket avec l’ordre réellement
+  implémenté.
+- Résultats des tests ciblés, de la suite du domaine présence, de Ruff et de mypy strict.
+- Nouveau SHA, delta depuis 19b7f6c7, rapport de sécurité actualisé et manifeste SHA-256
+  pour la revue.
+
+Périmètre du GO : corrections et vérifications locales. Suite Linux complète et Gitleaks
+après revue du nouveau SHA. Push, PR, fusion, déploiement et activation du drapeau restent
+hors de ce GO. »
+
+### Revue CTO de `ab596b53` (2026-11-28) — mot pour mot
+
+« Les corrections P1/P2 sont maintenant convaincantes : **je valide l’ordre “compte
+participant avant Passport”**. Les tests dans les deux ordres, la reproduction de l’ancien
+deadlock et les mutants M13–M17 apportent les preuves attendues.
+
+Pour **A1, je choisis l’option C**.
+
+### Pourquoi C plutôt que le P3 proposé
+
+Un interblocage reproductible lors d’une suppression définitive n’est pas seulement
+documentaire, même si l’opération vient aujourd’hui d’un script de maintenance :
+
+- PostgreSQL annule réellement une opération ;
+- la suppression devient imprévisible et nécessite une reprise manuelle ;
+- une future purge automatisée hériterait du défaut ;
+- l’authentification de l’agent peut devenir périmée pendant la transaction.
+
+L’option B supprimerait probablement le deadlock, mais verrouiller le compte sans
+revérifier son état laisserait un agent suspendu ou en suppression terminer une
+confirmation commencée auparavant.
+
+### Ordre amendé retenu
+
+Le compte de l’agent doit être verrouillé en `FOR SHARE` et revérifié **avant
+l’affectation**. Ensuite, conserver l’ordre déjà corrigé pour le participant :
+
+1. compte agent `FOR SHARE` + disponibilité ;
+2. affectation `FOR SHARE` ;
+3. campagne `FOR SHARE` ;
+4. recherche de session sans verrou ;
+5. compte participant `FOR SHARE` + disponibilité ;
+6. Passport `FOR UPDATE` ;
+7. session `FOR UPDATE` ;
+8. inscription `FOR SHARE` ;
+9. T1, décisions ;
+10. T2 atomique au moment de l’écriture.
+
+Cette règle suit le principe global : **verrouiller les comptes avant leurs lignes
+métier dépendantes**.
+
+### Preuves supplémentaires requises
+
+Avant de figer le prochain SHA :
+
+- suppression définitive de l’agent dans les deux ordres ;
+- suspension de l’agent dans les deux ordres ;
+- demande de suppression de l’agent dans les deux ordres ;
+- confirmation refusée si son compte devient indisponible avant l’obtention du verrou ;
+- aucune présence, opération ou consommation lors du refus ;
+- mutant sans verrou agent ;
+- mutant verrou agent placé après l’affectation ;
+- mutant supprimant la revérification de disponibilité.
+
+Le cas agent = participant doit également rester sans deadlock et aboutir au refus
+d’auto-validation prévu.
+
+Donc :
+
+- **ordre participant amendé : validé** ;
+- **A1 : option C** ;
+- **`ab596b53` n’est plus le SHA définitif**, puisqu’une correction est requise ;
+- toujours pas de Linux, Gitleaks, push ou PR avant le nouveau diff figé. »
+
+### Revue CTO de `e824f6bb` (2026-11-28) — mot pour mot
+
+« ### Arbitrages
+
+- **O1 confirmé** : conserver le rendu existant, aplati :
+  ```json
+  {
+    "detail": "...",
+    "code": "...",
+    "errors": [],
+    "operation_id": "...",
+    "replayed": false
+  }
+  ```
+  Ici, « métadonnées » désigne des champs additionnels, pas un objet `metadata`. Aucun
+  changement du gestionnaire global.
+
+- **O2 confirmé** : avec un pseudonyme distinct, `display_name` utilise ce pseudonyme et
+  `initial` reste dérivée du dernier mot de `full_name` lorsqu’il comporte au moins deux
+  mots. Le nom complet n’est jamais renvoyé.
+
+Les limites sur le pseudonyme et `no-store` sont acceptables comme P3 documentés. Le suivi
+`is_test` reste bloquant avant le pilote réel. »
+
+« Globalement, le lot est sérieux et bien construit : parser local borné, idempotence,
+HMAC, ordre des verrous, minimisation des données et tests de mutation sont de bon niveau.
+Les empreintes des fichiers correspondent aussi au manifeste.
+
+Mais mon verdict est **NO-GO pour publication sur le SHA `e824f6bb`**. J’ai trouvé un
+défaut transactionnel réel.
+
+### P1 — Horloge périmée après le dernier verrou
+
+Le code lit `clock_timestamp()` après le verrou du Passport, puis attend encore le verrou
+de l’inscription. Après cette attente, il réutilise l’ancienne heure […].
+
+Conséquences possibles pendant l’attente du verrou d’inscription :
+
+- une présence peut être enregistrée après la fermeture de la campagne ;
+- une présence déjà existante peut renvoyer `already_processed` avant même la
+  revérification de la fenêtre ;
+- l’expiration peut également être évaluée dans le mauvais ordre.
+
+Le test actuel ne bloque que le Passport, pas l’inscription. La phrase du rapport
+affirmant une relecture « après les verrous » est donc incorrecte.
+
+Correction attendue :
+
+1. Relire `clock_timestamp()` après le verrou de l’inscription.
+2. Revérifier fenêtre et expiration avant `recorded_presence`.
+3. Idéalement, protéger atomiquement la consommation avec la fenêtre de campagne, comme
+   l’expiration l’est déjà.
+4. Ajouter un test où le verrou d’inscription est conservé jusqu’après
+   `presence_closes_at`, plus le cas d’expiration.
+5. Ajouter un mutant supprimant cette nouvelle relecture.
+
+### P2 — Course sur la désactivation du compte
+
+`participant_account()` lit `User.is_active` et `deletion_requested_at` sans verrou […].
+
+Une désactivation ou demande de suppression peut donc être validée juste après cette
+lecture, puis la présence être enregistrée malgré tout. Il faut auditer l’ordre des
+verrous des flux de suspension/suppression, sérialiser cette vérification et ajouter les
+tests concurrents dans les deux ordres. Je déconseille d’ajouter simplement un verrou sans
+cet audit, car cela pourrait créer un interblocage avec les flux existants.
+
+### Décision
+
+- Ne pas lancer encore la suite Linux ni Gitleaks.
+- Ne pas pousser et ne pas ouvrir de PR.
+- Corriger ces deux points, rejouer les tests présence et les mutations, puis refaire la
+  revue humaine sur le nouveau SHA.
+
+Le reste du lot me paraît sain. Ce n’est pas une « usine à gaz » : la revue vient
+justement d’attraper deux courses que les 307 tests actuels ne couvrent pas. »
+
+Les « […] » remplacent des liens vers des lignes du diff, qui pointaient vers un
+environnement de revue externe.
+
+### Arbitrage CTO E6 définitif et choix de conception de 01C (2026-11-28) — mot pour mot
+
+« Je retiens **l’option A**, avec un complément indispensable pour respecter réellement
+« jamais le nom complet ».
+
+Arbitrage E6 définitif
+
+1. Normaliser `display_name` et `full_name` avec NFC, espaces fusionnés, `strip()` et
+   comparaison insensible à la casse.
+2. Si `display_name` est non vide et différent de `full_name` normalisé : l’utiliser.
+3. Sinon, si `full_name` contient au moins deux mots :
+   - `display_name` = premier mot ;
+   - `initial` = première lettre du dernier mot.
+4. Si `full_name` ne contient qu’un seul mot :
+   - `display_name = null` ;
+   - `initial = null`.
+5. Ne jamais renvoyer directement `full_name`.
+6. Conserver `passport_masked`; il permettra encore de distinguer le participant.
+
+Tests obligatoires : profil initialisé avec le nom complet, différences de
+casse/espaces/Unicode, pseudonyme légitime, nom composé et nom à un seul mot.
+
+Choix de conception
+
+- Participant ou Passport inactif : **validé**, 403 sans aperçu.
+- Corps borné lu avant l’affectation mais analysé après : **validé**, à condition que
+  l’authentification et les limites de débit soient déjà passées et qu’aucun contenu
+  brut ne soit journalisé.
+- Présence supprimée : **validé**, rejeu avec `presence_id: null`. Le PRD doit préciser
+  que l’identité de la réponse est garantie sauf pour les références effacées
+  ultérieurement au titre de la suppression des données.
+
+Suite autorisée en local
+
+1. Corriger E6 dans un commit atomique.
+2. Rejouer les tests ciblés, l’analyse statique et les mutations.
+3. Faire l’auto-revue complète de `21717d62..HEAD`.
+4. Préparer le rapport de sécurité et le diff final pour notre revue humaine.
+
+N’exécute pas encore la longue suite Linux : faisons d’abord la revue du diff final pour
+éviter de devoir la recommencer après une correction.
+
+Toujours aucun push, aucune PR, aucun déploiement et aucune activation du drapeau. Après
+notre revue humaine, nous lancerons la suite Linux et gitleaks sur le SHA définitif, puis
+je trancherai la publication. »
+
+Lecture appliquée (signalée au CTO) : les points 3 et 4 sont les deux branches du « sinon »
+du point 2 ; un pseudonyme retenu au point 2 est donc renvoyé même si `full_name` ne compte
+qu'un mot. `initial` suit l'E6 d'origine (dernier mot de `full_name`, au moins deux mots),
+y compris avec un pseudonyme.
 
 ### Décisions CTO du 2026-11-28 (revues et fusion de 01B) — mot pour mot
 

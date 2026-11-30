@@ -206,6 +206,16 @@ class Settings(BaseSettings):
     presence_session_ip_limit_per_hour: int = Field(
         default=600, ge=1, alias="PRESENCE_SESSION_IP_LIMIT_PER_HOUR"
     )
+    #: Debit des routes agent (E11 de 01C, valeurs pilote) : par agent, partage entre
+    #: resolve, confirmations et relecture d'operation ; aucune variable obligatoire.
+    presence_agent_limit_per_hour: int = Field(
+        default=600, ge=1, alias="PRESENCE_AGENT_LIMIT_PER_HOUR"
+    )
+    #: Identifiants manuels (code a 8 caracteres) : par agent, sur 10 minutes, en plus
+    #: de la limite ci-dessus ; ralentit l'essai de codes (ADR § 9, force brute).
+    presence_manual_credential_limit_per_10_min: int = Field(
+        default=30, ge=1, alias="PRESENCE_MANUAL_CREDENTIAL_LIMIT_PER_10_MIN"
+    )
     web_frontend_url: str = Field(default="http://localhost:3000", alias="WEB_FRONTEND_URL")
     password_reset_expire_hours: int = Field(default=1, alias="PASSWORD_RESET_EXPIRE_HOURS")
 
