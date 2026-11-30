@@ -287,13 +287,15 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
        la campagne, toujours sans recherche de l'identifiant ;
      - recherche de la session par HMAC : inconnue → `INVALID` sous les mêmes verrous ;
      - comptes référencés par les lignes à verrouiller : créateur de la campagne
-       (`created_by_user_id`), auteurs de la dernière modification de l'affectation et de
-       l'inscription (`changed_by_user_id`) ;
+       (`created_by_user_id`), créateur de l'événement lié à la campagne (référence
+       indirecte, voir ci-dessous), auteurs de la dernière modification de l'affectation
+       et de l'inscription (`changed_by_user_id`) ;
   3. compte du participant (`users`, `FOR SHARE`) ;
   4. comptes référencés (`users`, `FOR SHARE`, en une requête triée par identifiant) ;
   5. affectation (`FOR SHARE`), revérifiée : révoquée → `403`, sans écriture ; sinon,
      son auteur doit appartenir au plan ;
-  6. campagne (`FOR SHARE`) ; son créateur doit appartenir au plan ;
+  6. campagne (`FOR SHARE`) ; son créateur et le créateur de son événement doivent
+     appartenir au plan ;
   7. Passport (`FOR UPDATE`) ; son titulaire doit appartenir au plan ;
   8. nouvelle lecture de la session par son identifiant (`FOR UPDATE`) ; son titulaire
      doit appartenir au plan ;
@@ -324,12 +326,28 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
     jamais une ligne dont un compte référencé n'est pas verrouillé pendant qu'elle
     attend le verrou suivant. Le rejeu après un conflit d'unicité suit la même boucle
     de tentatives, donc la même limite de deux redémarrages.
+  - **Dépendance indirecte par l'événement** (revue de `48aa1a27`) : la suppression
+    définitive du créateur d'un événement supprime l'événement (`CASCADE` sur
+    `local_events.created_by_user_id`), ce qui met à `NULL`
+    `presence_campaigns.local_event_id`, donc modifie la ligne de campagne que la
+    confirmation tient. Sur `48aa1a27`, avec un créateur devenu auteur de l'inscription
+    après la découverte, cette suppression **interbloquait** avec la confirmation
+    (`deadlock detected`, suppression annulée), dans les deux ordres possibles des
+    déclencheurs `ON DELETE` de `users` (PostgreSQL les exécute dans l'ordre de leur
+    nom, qui porte l'OID). Le créateur de l'événement est désormais traité comme une
+    référence de la campagne : lu à la découverte, verrouillé avec les autres comptes
+    avant les lignes métier, revérifié dès le verrou de la campagne (lecture sans
+    verrou de l'événement, dans une requête séparée ; le créateur n'est écrit qu'à la
+    création de l'événement). La ligne d'événement n'est pas verrouillée.
   - **Priorité du `403`** : une affectation révoquée sous son verrou donne `403` avant
     la vérification de son auteur. Ce refus n'écrit rien et n'attend aucun autre verrou ;
     il ne provoque donc aucun redémarrage et garde sa priorité, même à la dernière
     tentative (décision CTO sur `466f9360`).
   - **Garde** : un test lit le catalogue PostgreSQL. Toute nouvelle clé étrangère vers
-    `users` d'une table verrouillée le fait échouer, et oblige à l'ajouter au plan.
+    `users` d'une table verrouillée le fait échouer, et oblige à l'ajouter au plan. Un
+    second test, sur le schéma **migré** par Alembic, liste les chaînes indirectes
+    `users` →(`CASCADE`) table → table verrouillée : toute nouvelle chaîne le fait
+    échouer.
   - **Limite des redémarrages** (décision CTO sur `466f9360`) : 2. Chaque tentative
     vérifie son plan de verrous. Si une référence change encore à la troisième
     tentative, la transaction est annulée et la requête reçoit `503
@@ -442,6 +460,7 @@ Aucun rôle d'agent global ; aucune route d'administration hors staff.
 | **D** plan de verrous instable (décision CTO sur `466f9360`) | modifications staff répétées des références de compte pendant une même confirmation | chaque tentative vérifie son plan ; au-delà de deux redémarrages : rollback et `503 PRESENCE_CONFIRMATION_BUSY`, réessayable avec la même clé ; plus aucune tentative non vérifiée (§ 7) | limite atteinte : `503`, zéro présence, zéro opération, zéro consommation, puis succès avec la même clé |
 | **I** oracle par révocation concurrente (nuance E7 acceptée, décision CTO sur `466f9360`) | affectation révoquée entre le contrôle initial et le verrou de l'affectation : la session a été recherchée en interne | revérification sous verrou : `403` fixe identique à celui d'un agent non affecté, sans écriture ; affectation déjà inactive → `403` avant toute recherche, à chaque tentative (§ 7) | révocation après la recherche ; révocation avant la première, la deuxième et la troisième tentative (aucune recherche dans la tentative refusée) |
 | **D** ligne tenue pendant une attente de verrou alors qu'un compte qu'elle référence n'est pas verrouillé (revue de `c886f870`) | refus anticipés et rejeux verrouillant l'affectation et la campagne sans leurs comptes référencés ; référence modifiée détectée seulement après le dernier verrou | plan de verrous sur tous les chemins ; chaque ligne vérifiée dès son verrou, redémarrage avant l'attente suivante ; `403` d'une affectation révoquée prioritaire (§ 7) | suppression de l'auteur en cours pendant un refus anticipé ou un rejeu (attente sur son compte, puis réponse inchangée) ; référence modifiée sur l'affectation ou la campagne, verrou suivant tenu (redémarrage déjà fait au moment de l'attente) ; révocation par un nouvel auteur → `403` sans redémarrage |
+| **D** suppression définitive du créateur de l'événement lié à la campagne (revue de `48aa1a27`) | dépendance indirecte `users` → `local_events` (`CASCADE`) → `presence_campaigns.local_event_id` (`SET NULL`) ; créateur devenu auteur de l'inscription après la découverte : interblocage reproduit sur `48aa1a27` | créateur de l'événement verrouillé avant les lignes métier et revérifié dès le verrou de la campagne ; garde du catalogue migré sur les chaînes indirectes (§ 7) | schéma migré par Alembic : suppression concurrente dans les deux ordres de déclencheurs, les deux transactions aboutissent ; attente sur le compte du créateur (refus anticipé et chemin complet) ; événement changé avant le verrou de la campagne → redémarrage avant l'attente suivante |
 | **I** différence de réponse avant authentification (D7) | anonyme envoyant un JSON **syntaxiquement** malformé à une route staff qui accepte un corps | FastAPI 0.136.1 décode le corps avant de résoudre les dépendances : réponse `422 json_invalid` **avant** authentification. **Limite acceptée pour 01A (D7)** : la réponse ne dépend que de la syntaxe du corps, jamais de l'existence de la campagne ni de l'utilisateur ; aucun code `*_NOT_FOUND`, aucune donnée métier, aucune écriture. Un corps syntaxiquement valide mais invalide métier est traité **après** l'authentification (401). **Aucun contournement global de FastAPI** dans ce lot | `test_anonymous_malformed_json_reveals_nothing_about_resources` (422 `json_invalid`, réponse identique pour une ressource existante ou inconnue, aucune écriture) ; `test_anonymous_is_refused_everywhere_without_existence_oracle` (401 sur les six routes, corps conforme ou non au schéma, aucune écriture) |
 
 Environnements : bases et poivres distincts par environnement ; une session émise en
@@ -510,3 +529,4 @@ Aucune valeur de poivre n'apparaît dans les messages d'erreur.
 | 2026-11-29 | Revue CTO de `19b7f6c7` (deux P2, GO de correction locale). Ordre réellement implémenté (§ 7) : découverte sans verrou, puis tous les comptes référencés avant leurs lignes, vérification du plan de verrous avec nouvelle tentative ; rejeu après conflit d'unicité réautorisé sous verrou. Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-30 | Décisions CTO sur `466f9360` : plan de verrous encore instable après deux redémarrages → rollback et `503 PRESENCE_CONFIRMATION_BUSY`, réessayable avec la même clé ; plus de tentative non vérifiée. Nuance E7 consignée pour une révocation concurrente (§ 5, § 7). Deux risques ajoutés (§ 9). Statut **inchangé** : `APPROVED`. |
 | 2026-11-30 | Revue de `c886f870` : plan de verrous appliqué aux refus anticipés et aux rejeux ; chaque ligne vérifiée dès son verrou, avant l'attente du verrou suivant ; `403` d'une affectation révoquée prioritaire (§ 7). Un risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |
+| 2026-11-30 | Revue de `48aa1a27` : interblocage reproduit sur le schéma migré par la dépendance indirecte créateur d'événement → événement → campagne ; créateur de l'événement ajouté au plan de verrous, garde du catalogue migré sur les chaînes indirectes (§ 7). Un risque ajouté (§ 9). Statut **inchangé** : `APPROVED`. |

@@ -187,7 +187,8 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
     comptes référencés par les lignes à verrouiller → affectation → campagne → Passport
     `FOR UPDATE` → session relue `FOR UPDATE` → inscription ; tout compte référencé
     verrouillé avant sa ligne, sur tous les chemins (refus anticipés et rejeux compris,
-    revue de `c886f870`) ; chaque ligne vérifiée dès son verrou, référence modifiée →
+    revue de `c886f870`), y compris le créateur de l'événement lié à la campagne
+    (dépendance indirecte, revue de `48aa1a27`) ; chaque ligne vérifiée dès son verrou, référence modifiée →
     nouvelle tentative avant l'attente du verrou suivant ; `403` d'une affectation
     révoquée prioritaire ; au-delà de deux redémarrages, rollback et `503
     PRESENCE_CONFIRMATION_BUSY` réessayable avec la même clé (décision du
@@ -252,6 +253,7 @@ Les lots suivants restent soumis aux cinq conditions, à reconsigner pour leur p
 | 2026-11-29 | Corrections sur `466f9360` (4 commits depuis `19b7f6c7`) : domaine présence 340 passed, mutations M1–M25 tuées. Pièces v4 préparées pour la revue. |
 | 2026-11-30 | Décisions CTO sur `466f9360` (texte ci-dessous) : `503 PRESENCE_CONFIRMATION_BUSY` au-delà de deux redémarrages, nuance E7 consignée (ADR § 5, § 7, § 9 ; PRD § 6). GO local ; ni suite Linux, ni gitleaks, ni publication. |
 | 2026-11-30 | Corrections sur `c886f870` : domaine présence 345 passed, mutations M1–M29 tuées ; pièces v5 transmises en ZIP. Bilan v5 accepté sur le fond par le CTO ; `503 PRESENCE_CONFIRMATION_BUSY` et réessai avec la même clé retenus pour `YUNIMOBILE-0015C`. Revue du diff de `c886f870` : plan de verrous à appliquer aux refus anticipés, chaque référence vérifiée dès le verrou de sa ligne (texte ci-dessous). GO Linux et gitleaks en attente de la revue. |
+| 2026-11-30 | Corrections v6 sur `48aa1a27` : domaine présence 355 passed, mutations M1–M37 tuées. Demande de vérification d'une dépendance indirecte sur le schéma migré (texte ci-dessous) : **interblocage confirmé** sur `48aa1a27`, corrigé (créateur de l'événement dans le plan de verrous). Résultat consigné avant toute suite Linux ou gitleaks, qui restent non lancées. |
 
 ### Preuves après déploiement de 01A (Preview, 2026-11-27)
 
@@ -347,6 +349,39 @@ validation automatique qui fait écho à la donnée. »
 « GO pour PASSPORT-PRESENCE-01C en local […] Aucun push, aucune PR, aucune fusion, aucun
 déploiement et aucune activation du drapeau sans nouveau GO. Les worktrees 01A/01B
 restent intacts. »
+
+### Demande sur `48aa1a27` (2026-11-30) — mot pour mot
+
+« Sur 48aa1a27, vérifie ce scénario avec un test PostgreSQL ciblé sur le schéma migré. La
+campagne est liée à un événement dont le créateur devient éditeur de l’inscription après
+la lecture initiale. Vérifie si sa suppression définitive peut interbloquer avec la
+confirmation. Si le test confirme le cycle, couvre cette dépendance indirecte avant de
+verrouiller les lignes métier et vérifie que les deux transactions se terminent. Préserve
+le 403 prioritaire et les deux redémarrages maximum. Consigne le résultat avant de lancer
+la suite Linux ou Gitleaks. »
+
+Résultat :
+
+- **Schéma migré.** Le test reconstruit la base par `alembic upgrade head` depuis un
+  schéma vide (le reste de la suite utilise `create_all`). Chaîne indirecte relevée dans
+  le catalogue : `users` →(`CASCADE`) `local_events.created_by_user_id` →(`SET NULL`)
+  `presence_campaigns.local_event_id`.
+- **Cycle confirmé sur `48aa1a27`.** La confirmation tient la campagne et attend le
+  Passport ; la suppression du créateur met à `NULL` l'auteur de l'inscription, puis
+  attend la campagne ; la confirmation attend alors l'inscription. PostgreSQL détecte
+  l'interblocage (`deadlock detected`) et annule la suppression. Le cycle se produit
+  dans l'ordre des déclencheurs du schéma migré **et** dans l'ordre inverse (contrainte
+  recréée), ordre qui dépend des OID d'une base donnée.
+- **Correctif.** Le créateur de l'événement est une référence de la campagne : lu à la
+  découverte, verrouillé avec les autres comptes avant l'affectation et la campagne,
+  revérifié dès le verrou de la campagne. Les deux transactions se terminent : la
+  confirmation (`201`, sans redémarrage) puis la suppression (événement supprimé,
+  références mises à `NULL`).
+- **Inchangés** : `403` prioritaire d'une affectation révoquée et limite de deux
+  redémarrages (tests et mutants existants).
+- **Garde** : une seconde chaîne indirecte existe (`passports` → `presence_sessions`),
+  déjà couverte (participant verrouillé d'abord, Passport avant ses sessions). Un test du
+  catalogue migré échoue si une nouvelle chaîne apparaît.
 
 ### Demande après la revue de `c886f870` (2026-11-30) — mot pour mot
 
