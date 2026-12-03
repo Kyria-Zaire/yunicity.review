@@ -23,3 +23,11 @@ c8656b9d9c4de6bcd1e60bb4ca6136215b864777:backend/tests/test_media01b_authorized_
 # signature HS256). Donnee fictive, pas un secret. Qualifie (GITLEAKS-COVERAGE-01) ; cette
 # ligne de ce commit uniquement.
 1bed2edd838d1cb0568a847c2e045cc84d5abde5:frontend/apps/web/lib/passport/passport-qr-image.test.ts:generic-api-key:16
+
+# 62717e7 : RESEND_API_KEY du helper de test _prod_settings() (validation de Settings
+# seule, sans appel reseau). Valeur redigee par l'agent Cursor (commit co-signe ; trace
+# locale : premiere occurrence dans un appel d'ecriture de l'agent, absente des messages
+# utilisateur) ; derivee du jeton de test des tests voisins a appels httpx simules ;
+# contenu non aleatoire. Fictive demontree (GITLEAKS-COVERAGE-01, complement du 03/12) ;
+# cette ligne de ce commit uniquement.
+62717e7676fc656be31a8346cfbf16c0a4faf8d1:backend/tests/test_settings_prod.py:generic-api-key:21
