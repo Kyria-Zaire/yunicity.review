@@ -5,3 +5,21 @@
 # generic-api-key a cause du mot-cle `_key` sur la ligne precedente. Corrige a la source
 # dans le commit suivant ; l'empreinte ne couvre que cette ligne de ce commit.
 47ecffcbda8d90ccc1f2e93906f342501b6fa623:backend/tests/test_story_media_r2_authorization.py:generic-api-key:196
+
+# c8656b9 : suffixe de test fictif passe a _register(auth_client, ...), qui fabrique un
+# e-mail @example.com en base de test ; classe generic-api-key a cause du mot-cle `auth`
+# dans le nom du parametre `auth_client`. Qualifie faux positif (GITLEAKS-COVERAGE-01) ;
+# l'empreinte ne couvre que cette ligne de ce commit.
+c8656b9d9c4de6bcd1e60bb4ca6136215b864777:backend/tests/test_media01b_authorized_image_delivery.py:generic-api-key:118
+
+# 6fdf5fe : identifiant de deploiement Railway (UUID) recopie depuis les statuts GitHub du
+# commit dans un releve QA (ligne "API : ..."). Identifiant d'infrastructure, inutilisable
+# sans jeton Railway, pas un secret. Qualifie (GITLEAKS-COVERAGE-01) ; cette ligne de ce
+# commit uniquement.
+6fdf5fe4c2830e2741d03d7aa084cf483e92447f:docs/qa/LIVRAISON-PREVIEW-95674af1-releve.md:generic-api-key:48
+
+# 1bed2ed : constante de test URL_RECLAMATION_FICTIVE ("Jetons FICTIFS uniquement") ; jeton
+# de forme JWT structurellement invalide (3e segment non base64url, trop court pour une
+# signature HS256). Donnee fictive, pas un secret. Qualifie (GITLEAKS-COVERAGE-01) ; cette
+# ligne de ce commit uniquement.
+1bed2edd838d1cb0568a847c2e045cc84d5abde5:frontend/apps/web/lib/passport/passport-qr-image.test.ts:generic-api-key:16

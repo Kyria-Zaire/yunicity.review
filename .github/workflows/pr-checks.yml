@@ -68,10 +68,62 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Gitleaks
-        uses: gitleaks/gitleaks-action@v2
+      # Archive officielle gitleaks 8.24.3 (version utilisee jusqu'ici par gitleaks-action) :
+      # sha256 epingle, issu de gitleaks_8.24.3_checksums.txt - GITLEAKS-COVERAGE-01.
+      - name: Install Gitleaks 8.24.3
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz" -o "$RUNNER_TEMP/gitleaks.tar.gz"
+          echo "9991e0b2903da4c8f6122b5c3186448b927a5da4deef1fe45271c3793f4ee29c  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C "$RUNNER_TEMP" gitleaks
+          install -m 0755 "$RUNNER_TEMP/gitleaks" /usr/local/bin/gitleaks
+          gitleaks version
+
+      # Analyse TOUS les commits du changement. gitleaks-action ne lisait que la 1re page
+      # (30 commits) de l'API des commits de PR, elle-meme plafonnee a 250 : fenetre
+      # glissante, pointe non analysee. `base..head` exclut tout ce qui est atteignable
+      # depuis la base : une base perimee elargit la plage, elle ne la reduit jamais.
+      - name: Gitleaks (full range)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        # Valeurs d'evenement transmises par `env` uniquement (jamais interpolees dans le
+        # script). Toute erreur Git echoue le job : historique complet exige, SHA presents,
+        # comptage en affectation (`set -e` ne couvre pas une substitution en argument).
+        run: |
+          set -euo pipefail
+          require_commit() {
+            if ! git cat-file -e "${1}^{commit}" 2>/dev/null; then
+              echo "::error::Gitleaks: commit '${1}' absent du checkout"
+              exit 1
+            fi
+          }
+          shallow=$(git rev-parse --is-shallow-repository)
+          if [ "$shallow" != "false" ]; then
+            echo "::error::Gitleaks: checkout superficiel, historique complet requis"
+            exit 1
+          fi
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            require_commit "$PR_BASE_SHA"
+            require_commit "$PR_HEAD_SHA"
+            range="$PR_BASE_SHA..$PR_HEAD_SHA"
+          elif [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            require_commit "$PUSH_BEFORE"
+            require_commit "$PUSH_AFTER"
+            range="$PUSH_BEFORE..$PUSH_AFTER"
+          else
+            # Push sans reference precedente : tout l'historique atteignable est analyse.
+            require_commit "$PUSH_AFTER"
+            range="$PUSH_AFTER"
+          fi
+          count=$(git rev-list --count "$range")
+          echo "Gitleaks range: $range ($count commits)"
+          gitleaks git . --redact -v --no-banner --exit-code=1 \
+            --config .gitleaks.toml --gitleaks-ignore-path .gitleaksignore \
+            --log-opts="$range"
 
   dependency-audit:
     name: Dependency audit
