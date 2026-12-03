@@ -1,9 +1,21 @@
 FROM python:3.12-slim-bookworm
 
+# uv 0.9.30, image officielle astral-sh epinglee par son digest d'index (attestation
+# SLSA de build-docker.yml verifiee, commit ea4560831 - BACKEND-LOCKED-INSTALL-01).
+COPY --from=ghcr.io/astral-sh/uv:0.9.30@sha256:538e0b39736e7feae937a65983e49d2ab75e1559d35041f9878b7b7e51de91e4 /uv /usr/local/bin/uv
+
+# Environnement Python HORS de /app : les stacks compose montent ./backend sur /app et
+# masqueraient un .venv place dans le projet. PATH le place devant le Python systeme,
+# donc CMD, preDeployCommand (alembic) et startCommand (python -m ...) l'utilisent.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    UV_PYTHON_DOWNLOADS=never \
+    UV_LINK_MODE=copy \
+    UV_NO_CACHE=1 \
+    PATH="/opt/venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -24,7 +36,7 @@ ARG APP_GID=10001
 RUN groupadd --system --gid ${APP_GID} app \
     && useradd --system --uid ${APP_UID} --gid ${APP_GID} --home-dir /app app
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml uv.lock README.md ./
 COPY app ./app
 COPY workers ./workers
 COPY alembic ./alembic
@@ -33,8 +45,11 @@ COPY tests ./tests
 COPY scripts ./scripts
 COPY data ./data
 
-RUN pip install --upgrade pip \
-    && pip install -e ".[dev]"
+# Versions EXACTES de uv.lock : --frozen echoue si le lock manque, sans jamais le
+# recalculer. Le projet reste installe en editable, comme avec `pip install -e`.
+# TODO(debt): les extras dev restent dans l'image, comme avant ce lot
+# (BACKEND-LOCKED-INSTALL-01, decision D4) - retrait a traiter separement.
+RUN uv sync --frozen --extra dev
 
 RUN chown -R app:app /app
 

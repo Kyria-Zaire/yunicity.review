@@ -85,16 +85,30 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: pip-audit (backend)
+      # Archive officielle astral-sh/uv 0.9.30 : sha256 epingle, attestation GitHub
+      # verifiee (release.yml, commit ea4560831) - BACKEND-LOCKED-INSTALL-01.
+      - name: Install uv 0.9.30
+        run: |
+          set -euo pipefail
+          curl -sSfL "https://github.com/astral-sh/uv/releases/download/0.9.30/uv-x86_64-unknown-linux-gnu.tar.gz" -o "$RUNNER_TEMP/uv.tar.gz"
+          echo "8b3762374972daa7a74bbc6896cc73229ca69a07403dd9f9ea3805a51ffd7582  $RUNNER_TEMP/uv.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/uv.tar.gz" -C "$RUNNER_TEMP"
+          install -m 0755 "$RUNNER_TEMP/uv-x86_64-unknown-linux-gnu/uv" /usr/local/bin/uv
+          uv --version
+
+      - name: pip-audit (backend, locked install incl. dev extras)
         working-directory: backend
+        env:
+          UV_PYTHON_DOWNLOADS: never
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip pip-audit
-          python -m venv .venv-ci-audit
-          source .venv-ci-audit/bin/activate
-          pip install -e ".[dev]"
-          # Isolated venv: skip editable yunicity-api + avoid Ubuntu system packages (e.g. bcc).
-          pip-audit --skip-editable --strict --desc --format columns
+          # Isolated env with EXACTLY the uv.lock versions (dev extras included), then audit
+          # what is really installed. The list is regenerated on every run, never versioned;
+          # the editable yunicity-api is excluded, as before.
+          uv sync --frozen --extra dev
+          uv pip freeze --python .venv/bin/python --exclude-editable > "$RUNNER_TEMP/backend-installed.txt"
+          pip-audit --strict --desc --format columns --disable-pip --no-deps -r "$RUNNER_TEMP/backend-installed.txt"
 
       # `pnpm audit` was retired by npm (legacy audit endpoint returns HTTP 410, and pnpm
       # has not migrated to the bulk advisory endpoint on any version). We use osv-scanner
