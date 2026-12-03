@@ -259,8 +259,9 @@ def test_policy_never_consults_forbidden_signals() -> None:
     """Verrou explicite sur l'arbitrage CTO.
 
     `User.is_verified` n'est ecrit que par le bootstrap admin et ne designe pas un
-    createur ; `Organization.verification_status` et `organization_id` viennent
-    d'un payload client sans preuve d'appartenance (LOCAL-VIDEO-ORG-AUTHZ-P1).
+    createur ; `Organization.verification_status` et `organization_id` ne prouvent
+    aucune appartenance : aucun rattachement a une organisation n'est accepte a
+    l'envoi ni a la publication (LOCAL-VIDEO-ORG-AUTHZ-P1).
     Aucun des trois ne doit entrer dans le calcul du palier.
     """
     import inspect

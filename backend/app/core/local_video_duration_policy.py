@@ -16,8 +16,9 @@ Regles de surete, volontairement fermees :
 - `User.is_verified` n'est PAS un signal de createur verifie : aucun parcours
   utilisateur ne le renseigne, il n'est ecrit que par le bootstrap admin ;
 - `Organization.verification_status` et `LocalVideo.organization_id` ne sont PAS
-  utilises : `organization_id` provient du payload client sans preuve
-  d'appartenance (dette LOCAL-VIDEO-ORG-AUTHZ-P1) ;
+  utilises : aucun rattachement a une organisation n'est accepte a l'envoi ni a
+  la publication (LOCAL-VIDEO-ORG-AUTHZ-P1), et le champ ne prouve aucune
+  appartenance ;
 - roles absents, inconnus, ou identite indeterminee -> pilot (90 s) ;
 - le palier staff 300 s n'est PAS active (VIDEO-04D-STAFF-300-CAPACITY).
 """

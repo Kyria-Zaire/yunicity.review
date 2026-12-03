@@ -39,6 +39,9 @@ from app.schemas.local_video import (
 from app.services.local_video.city_slug_resolver import resolve_local_video_city_slug
 from app.services.local_video.filesystem_storage import FilesystemLocalVideoStorage
 from app.services.local_video.job_queue import enqueue_local_video_processing
+from app.services.local_video.organization_attribution import (
+    ensure_no_organization_attribution,
+)
 from app.services.local_video.processing_status import map_video_processing_status
 from app.services.local_video.storage import LocalVideoStorage, build_local_video_storage
 from app.services.local_video.storage_keys import city_slug_from_storage_key
@@ -60,6 +63,8 @@ class LocalVideoService:
         user_id: uuid.UUID,
         payload: LocalVideoUploadInitRequest,
     ) -> LocalVideoUploadInitResponse:
+        # LOCAL-VIDEO-ORG-AUTHZ-P1 — refus avant toute lecture ou ecriture.
+        ensure_no_organization_attribution(payload.organization_id)
         max_bytes = self._settings.local_video_max_bytes
         if payload.file_size_bytes > max_bytes:
             raise AppError(
@@ -255,6 +260,9 @@ class LocalVideoService:
         user_id: uuid.UUID,
         payload: LocalVideoPublishRequest,
     ) -> LocalVideoPublishAcceptedResponse:
+        # LOCAL-VIDEO-ORG-AUTHZ-P1 — refus avant la lecture de la session d'upload,
+        # donc avant le marquage EXPIRED (seule ecriture anterieure a la creation).
+        ensure_no_organization_attribution(payload.organization_id)
         upload = await self._get_upload(payload.upload_id)
         if upload.author_user_id != user_id:
             raise AppError(
