@@ -55,6 +55,23 @@ export function classifyMediaOrientation(
   return "landscape";
 }
 
+/**
+ * Orientation connue AVANT tout chargement, d'après les dimensions servies par l'API
+ * (MEDIA-03). `null` si elles manquent ou sont invalides : le cadre garde son défaut.
+ *
+ * Même classement que la mesure (`classifyMediaOrientation`) : servie ou mesurée, une
+ * photo donne la même orientation, donc le même ratio — la politique de cadrage ne
+ * change pas, seule la DATE de la décision avance.
+ */
+export function orientationFromKnownSize(
+  media: { width?: number | null; height?: number | null } | null | undefined,
+): MediaOrientation | null {
+  if (!media || typeof media.width !== "number" || typeof media.height !== "number") {
+    return null;
+  }
+  return classifyMediaOrientation(media.width, media.height);
+}
+
 /** Ratio CSS cible du cadre d'aperçu feed (pas le ratio natif). */
 export function feedAspectRatioForOrientation(orientation: MediaOrientation): string {
   switch (orientation) {
@@ -84,8 +101,10 @@ export function feedAspectRatioForOrientation(orientation: MediaOrientation): st
  *
  * Aucune valeur de défaut ne supprime ce saut : choisir 16:9 ferait GRANDIR les
  * portraits d'autant, ce qui est pire. Le supprimer demande de connaître les
- * dimensions avant la mise en page, donc des métadonnées servies par l'API —
- * hors du périmètre MEDIA-02. Dette : MEDIA-03-INTRINSIC-DIMENSIONS.
+ * dimensions avant la mise en page : depuis MEDIA-03, l'API les sert pour les
+ * PHOTOS des NOUVELLES publications (`orientationFromKnownSize`). Ce défaut — et
+ * donc ce saut — reste celui des photos antérieures, des vidéos, des stories et
+ * des photos dont le serveur n'a pas établi les dimensions.
  */
 export function defaultFeedOrientation(): MediaOrientation {
   return "portrait";

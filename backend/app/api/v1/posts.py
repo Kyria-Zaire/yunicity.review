@@ -62,7 +62,9 @@ async def upload_post_media(
         window_seconds=3600,
     )
     settings = get_settings()
-    url, media_type = await StoryMediaService(settings).upload(current_user, file)
+    # MEDIA-03 : même service, mêmes contrôles ; une photo y gagne ses dimensions
+    # d'affichage, conservées côté serveur. Réponse inchangée.
+    url, media_type = await StoryMediaService(settings).upload_post_media(current_user, file)
     normalized_type: PostMediaTypeLiteral = "video" if media_type == "video" else "image"
     return PostMediaUploadResponse(url=url, media_type=normalized_type)
 

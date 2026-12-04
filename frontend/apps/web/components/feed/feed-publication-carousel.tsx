@@ -172,16 +172,25 @@ function PublicationCarouselSlide({
 export function FeedPublicationCarousel({
   urls,
   label,
+  firstKnownOrientation = null,
 }: {
   /** Photos SEULES, dans l'ordre de publication. Deux au minimum. */
   urls: string[];
   label: string;
+  /**
+   * Orientation de la PREMIÈRE photo servie par l'API (MEDIA-03). Elle décide le cadre
+   * DÈS LE PREMIER RENDU ; `onIntrinsicSize` ne la remplace jamais ensuite. `null` :
+   * la première mesure décide, comme avant.
+   */
+  firstKnownOrientation?: MediaOrientation | null;
 }) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const [current, setCurrent] = useState(0);
   const [readyIndexes, setReadyIndexes] = useState<ReadonlySet<number>>(new Set());
-  const [frameOrientation, setFrameOrientation] = useState<MediaOrientation | null>(null);
+  const [frameOrientation, setFrameOrientation] = useState<MediaOrientation | null>(
+    firstKnownOrientation,
+  );
 
   const total = urls.length;
 

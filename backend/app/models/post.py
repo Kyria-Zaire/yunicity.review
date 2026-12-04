@@ -123,7 +123,10 @@ class Post(TimestampMixin, Base):
         String(24), nullable=False, server_default="public"
     )
     post_format: Mapped[str | None] = mapped_column(String(16), nullable=True)
-    media_urls: Mapped[list[dict[str, str]]] = mapped_column(
+    # Entrées `{url, media_type}` ; une PHOTO d'une publication créée après MEDIA-03 y
+    # ajoute `width` et `height`, établis par le serveur à l'envoi. JSONB : aucune
+    # migration, et la recherche par inclusion `contains([{"url": ...}])` reste valide.
+    media_urls: Mapped[list[dict[str, str | int]]] = mapped_column(
         JSONB, nullable=False, server_default=text("'[]'::jsonb")
     )
     allow_comments: Mapped[bool] = mapped_column(

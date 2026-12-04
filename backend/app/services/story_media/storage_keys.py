@@ -42,6 +42,17 @@ _VARIANT_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+#: Metadonnees derivees d'une PHOTO (MEDIA-03-INTRINSIC-DIMENSIONS). Meme espace
+#: `derived/` que les variantes, sous-prefixe FERME `meta`, extension FERMEE `.json`.
+#: Validateur DISTINCT de celui des variantes : celui-ci n'est pas elargi.
+_METADATA_KEY_RE = re.compile(
+    r"^derived/meta/"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+    r"\.json$",
+    re.IGNORECASE,
+)
+
 #: Extension de la variante, deduite de celle de la SOURCE — donc connue sans
 #: decoder l'image, ce qui rend la cle derivee deterministe et permet de
 #: chercher la variante deja calculee en UN seul acces au stockage.
@@ -96,6 +107,62 @@ def story_media_variant_key(storage_key: str, variant: str) -> str:
     return assert_valid_story_media_variant_key(
         f"derived/{variant}/{user_id}/{media_id}{variant_ext}"
     )
+
+
+def assert_valid_story_media_metadata_key(storage_key: str) -> str:
+    """Valide une cle de METADONNEES, dans son espace de noms propre."""
+    normalized = storage_key.replace("\\", "/").lstrip("/")
+    if ".." in normalized.split("/") or not _METADATA_KEY_RE.fullmatch(normalized):
+        raise AppError(
+            status_code=400,
+            code="STORY_MEDIA_INVALID_STORAGE_KEY",
+            detail="Clé de stockage média invalide.",
+        )
+    return normalized
+
+
+def story_media_metadata_key(storage_key: str) -> str:
+    """Cle des metadonnees d'un original PHOTO, construite depuis sa cle VALIDEE.
+
+    Leve 415 pour une source non photo — une video n'a pas de metadonnees.
+    """
+    key = assert_valid_story_media_key(storage_key)
+    _prefix, user_id, filename = key.split("/")
+    media_id, _, source_ext = filename.rpartition(".")
+    if f".{source_ext.lower()}" not in _VARIANT_EXT_BY_SOURCE_EXT:
+        raise AppError(
+            status_code=415,
+            code="STORY_MEDIA_NOT_DERIVABLE",
+            detail="Média non redimensionnable.",
+        )
+    return assert_valid_story_media_metadata_key(f"derived/meta/{user_id}/{media_id}.json")
+
+
+def parse_story_media_api_url(api_v1_prefix: str, url: str) -> tuple[uuid.UUID, str] | None:
+    """Inverse STRICT de `story_media_api_url`, ou `None`.
+
+    Seule la forme courante `{prefix}/story-media/{user_id}/{filename}` est reconnue :
+    ni URL absolue (aucun telechargement n'est jamais tente), ni forme CDN historique,
+    ni requete, ni segment supplementaire. Les segments repassent par
+    `story_media_key_for`, donc par le meme garde-fou que la route de lecture.
+    """
+    expected = f"{api_v1_prefix.rstrip('/')}/story-media/"
+    if not url.startswith(expected):
+        return None
+    parts = url[len(expected) :].split("/")
+    if len(parts) != 2:
+        return None
+    raw_user_id, filename = parts
+    try:
+        user_id = uuid.UUID(raw_user_id)
+        story_media_key_for(user_id, filename)
+    except (ValueError, AppError):
+        return None
+    # `uuid.UUID` accepte des formes non canoniques (accolades, majuscules, sans tirets) :
+    # seule la forme que le serveur ecrit lui-meme est admise.
+    if str(user_id) != raw_user_id:
+        return None
+    return user_id, filename
 
 
 def build_story_media_key(user_id: uuid.UUID, media_id: uuid.UUID, ext: str) -> str:

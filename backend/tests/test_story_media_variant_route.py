@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
+import boto3  # type: ignore[import-untyped]
 import pytest
 from app.core.config import get_settings
 from botocore.exceptions import ClientError  # type: ignore[import-untyped]
@@ -241,9 +242,20 @@ class TestR2Variant:
         monkeypatch.setenv("LOCAL_VIDEO_R2_SECRET_ACCESS_KEY", "test-secret")
         monkeypatch.delenv("RAILWAY_ENVIRONMENT", raising=False)
         monkeypatch.delenv("RAILWAY_PROJECT_ID", raising=False)
+        # MEDIA-03 : le client des métadonnées vient d'une session PRIVÉE, pas de
+        # `boto3.client`. On le fait pointer sur le MÊME double que chaque test installe
+        # (`patch("boto3.client", …)`, lu à l'appel) : aucun accès réseau.
+        from app.services.story_media import r2_metadata_store
+
+        # Cache vidé puis ROUVERT : fermer le cache refuse ensuite toute création.
+        r2_metadata_store.close_metadata_clients()
+        r2_metadata_store.open_metadata_clients()
+        monkeypatch.setattr(r2_metadata_store, "_create_client", lambda _t: boto3.client("s3"))
         get_settings.cache_clear()
         yield
         get_settings.cache_clear()
+        r2_metadata_store.close_metadata_clients()
+        r2_metadata_store.open_metadata_clients()
 
     @staticmethod
     def _fake_r2(store: dict[str, bytes]) -> MagicMock:
@@ -328,12 +340,23 @@ class TestR2Variant:
         with patch("boto3.client", return_value=self._fake_r2(store)):
             auth, media_url = await _owner_with_media(auth_client, "r2-range")
 
+            # MEDIA-03 : l'ENVOI d'une photo de publication ecrit ses dimensions dans
+            # `derived/meta/{user_id}/{media_id}.json`. C'est la SEULE cle derivee admise
+            # avant la requete, et elle doit designer CE media.
+            user_id, filename = media_url.rsplit("/", 2)[-2:]
+            media_id = filename.rsplit(".", 1)[0]
+            avant = set(store)
+            derivees_avant = {k for k in avant if k.startswith("derived/")}
+            assert derivees_avant <= {f"derived/meta/{user_id}/{media_id}.json"}, derivees_avant
+
             response = await auth_client.get(
                 f"{media_url}?variant=card",
                 headers={**_headers(auth["access_token"]), "Range": "bytes=0-99"},
             )
 
             assert response.status_code == 200
-            assert not any(k.startswith("derived/") for k in store), (
+            # La requete Range n'ecrit RIEN : ni variante, ni quoi que ce soit d'autre.
+            assert set(store) == avant, f"ecriture pendant la requete Range : {set(store) - avant}"
+            assert not any(k.startswith(("derived/card/", "derived/viewer/")) for k in store), (
                 "une derivation a ete declenchee sur une requete Range"
             )

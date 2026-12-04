@@ -19,6 +19,7 @@ from app.schemas.feed import (
 from app.schemas.post import PostResponse
 from app.services.neighborhood_summary import resolve_feed_neighborhood_summary
 from app.services.post_composer_mapper import to_composer_meta_response
+from app.services.story_media.image_dimensions import is_valid_display_size
 
 
 def _event_meta(post: Post, *, interested_by_me: bool = False) -> FeedEventMeta | None:
@@ -91,14 +92,27 @@ def _media_items(post: Post) -> list[FeedMediaItem]:
     for entry in post.media_urls or []:
         if not isinstance(entry, dict):
             continue
-        url = (entry.get("url") or "").strip()
+        raw_url = entry.get("url")
+        url = raw_url.strip() if isinstance(raw_url, str) else ""
         if not url or url in seen:
             continue
         seen.add(url)
         media_type: Literal["image", "video"] = (
             "video" if entry.get("media_type") == "video" else "image"
         )
-        items.append(FeedMediaItem(url=url, media_type=media_type))
+        # MEDIA-03 : valeurs STOCKÉES relues défensivement — entiers stricts, bornés,
+        # les deux ou aucune, et jamais pour une vidéo. Sinon : repli actuel du client.
+        raw_width, raw_height = entry.get("width"), entry.get("height")
+        width: int | None = None
+        height: int | None = None
+        if (
+            media_type == "image"
+            and is_valid_display_size(raw_width, raw_height)
+            and isinstance(raw_width, int)
+            and isinstance(raw_height, int)
+        ):
+            width, height = raw_width, raw_height
+        items.append(FeedMediaItem(url=url, media_type=media_type, width=width, height=height))
     return items
 
 

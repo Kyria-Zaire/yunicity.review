@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import boto3  # type: ignore[import-untyped]
@@ -34,31 +34,54 @@ class StoryMediaObject:
     partial: bool
 
 
+@dataclass(frozen=True)
+class R2Target:
+    """Destination R2 validee. Le secret est exclu du `repr` : jamais dans un journal."""
+
+    endpoint: str
+    bucket: str
+    access_key_id: str
+    secret_access_key: str = field(repr=False)
+
+
+def require_r2_target(settings: Settings) -> R2Target:
+    """Configuration R2 complete, ou `AppError` — partagee par les clients R2 story."""
+    validate_story_media_storage_config(settings)
+    if not settings.local_video_r2_endpoint or not settings.local_video_r2_bucket:
+        raise AppError(
+            status_code=500,
+            code="STORY_MEDIA_R2_MISCONFIGURED",
+            detail="Configuration R2 story incomplète.",
+        )
+    if (
+        not settings.local_video_r2_access_key_id
+        or not settings.local_video_r2_secret_access_key
+    ):
+        raise AppError(
+            status_code=500,
+            code="STORY_MEDIA_R2_MISCONFIGURED",
+            detail="Identifiants R2 story manquants.",
+        )
+    return R2Target(
+        endpoint=settings.local_video_r2_endpoint,
+        bucket=settings.local_video_r2_bucket,
+        access_key_id=settings.local_video_r2_access_key_id,
+        secret_access_key=settings.local_video_r2_secret_access_key,
+    )
+
+
 class StoryMediaR2Storage:
     def __init__(self, settings: Settings) -> None:
-        validate_story_media_storage_config(settings)
-        if not settings.local_video_r2_endpoint or not settings.local_video_r2_bucket:
-            raise AppError(
-                status_code=500,
-                code="STORY_MEDIA_R2_MISCONFIGURED",
-                detail="Configuration R2 story incomplète.",
-            )
-        if (
-            not settings.local_video_r2_access_key_id
-            or not settings.local_video_r2_secret_access_key
-        ):
-            raise AppError(
-                status_code=500,
-                code="STORY_MEDIA_R2_MISCONFIGURED",
-                detail="Identifiants R2 story manquants.",
-            )
+        target = require_r2_target(settings)
         self._settings = settings
-        self._bucket = settings.local_video_r2_bucket
+        self._bucket = target.bucket
+        # Originaux et variantes : reglages INCHANGES (pas de delai ni de tentatives
+        # explicites). Les metadonnees ont leur propre client, `r2_metadata_store`.
         self._client = boto3.client(
             "s3",
-            endpoint_url=settings.local_video_r2_endpoint,
-            aws_access_key_id=settings.local_video_r2_access_key_id,
-            aws_secret_access_key=settings.local_video_r2_secret_access_key,
+            endpoint_url=target.endpoint,
+            aws_access_key_id=target.access_key_id,
+            aws_secret_access_key=target.secret_access_key,
             config=Config(signature_version="s3v4"),
             region_name="auto",
         )

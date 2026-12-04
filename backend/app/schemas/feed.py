@@ -61,6 +61,11 @@ class FeedMediaItem(BaseModel):
 
     url: str
     media_type: Literal["image", "video"] = "image"
+    #: Dimensions d'AFFICHAGE d'une photo (orientation EXIF appliquée), établies par
+    #: le serveur à l'envoi (MEDIA-03). `None` pour une vidéo, une photo antérieure ou
+    #: une valeur stockée illisible : le client garde alors son cadre par défaut.
+    width: int | None = None
+    height: int | None = None
 
 
 class FeedPostItem(BaseModel):

@@ -10,6 +10,13 @@ export type FeedReportReason = "spam" | "inappropriate" | "other";
 export interface FeedMedia {
   url: string;
   media_type: "image" | "video";
+  /**
+   * Dimensions d'AFFICHAGE d'une photo (orientation EXIF appliquée), établies par le
+   * serveur à l'envoi (MEDIA-03). Absentes ou `null` : vidéo, photo antérieure, ou
+   * dimension non établie — le cadre garde alors son défaut.
+   */
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface FeedLocation {

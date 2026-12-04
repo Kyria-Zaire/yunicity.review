@@ -70,6 +70,7 @@ export function CitizenPostCard({
         <FeedPublicationMedia
           mediaUrl={post.media_url}
           mediaUrls={post.media_urls?.map((media) => media.url)}
+          mediaItems={post.media_urls}
           label={post.body ?? undefined}
         />
       ) : null}

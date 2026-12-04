@@ -489,6 +489,7 @@ export type {
   FeedListResponse,
   FeedLocation,
   FeedEventMeta,
+  FeedMedia,
   FeedNeighborhoodSummary,
   FeedOfferMeta,
   FeedPost,

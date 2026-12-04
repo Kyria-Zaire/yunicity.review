@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.feed_constants import PostAuthorType, PostType
 from app.core.organization_constants import OrganizationMemberRole
@@ -28,7 +29,9 @@ from app.services.organization_membership_service import OrganizationMembershipS
 from app.services.passport_level_hooks import evaluate_passport_level_after_activity
 from app.services.post_composer_mapper import apply_composer_create_payload
 from app.services.post_idempotency import compute_request_fingerprint
+from app.services.post_media_dimensions import resolve_display_sizes
 from app.services.rbac_service import RbacService
+from app.services.story_media.image_dimensions import DisplaySize
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,18 @@ class PostService:
         self._tribes = TribeRepository(session)
         self._tribe_members = TribeMemberRepository(session)
 
+    async def _display_sizes(
+        self, user: User, payload: PostCreateRequest
+    ) -> dict[str, DisplaySize]:
+        """Dimensions conservées à l'envoi, pour les photos envoyées par `user` (MEDIA-03).
+
+        Rien n'est lu du client : seules les URL servent à retrouver, côté serveur, ce
+        qui a été établi à l'envoi. Jamais bloquant (voir `post_media_dimensions`).
+        """
+        if not payload.media_urls:
+            return {}
+        return await resolve_display_sizes(get_settings(), user.id, payload.media_urls)
+
     async def create_post(self, user: User, payload: PostCreateRequest) -> PostCreateOutcome:
         # linked_tribe_id comes straight from the client. Validate membership the
         # same way create_discussion does, otherwise the composer path lets a user
@@ -83,7 +98,9 @@ class PostService:
                 body=payload.body,
                 media_url=payload.media_url,
             )
-            apply_composer_create_payload(post, payload)
+            apply_composer_create_payload(
+                post, payload, display_sizes=await self._display_sizes(user, payload)
+            )
             if payload.location:
                 post.set_location(payload.location.latitude, payload.location.longitude)
             persisted = await self._persist_with_idempotency(post, payload, user=user)
@@ -122,7 +139,9 @@ class PostService:
             body=payload.body,
             media_url=payload.media_url,
         )
-        apply_composer_create_payload(post, payload)
+        apply_composer_create_payload(
+            post, payload, display_sizes=await self._display_sizes(user, payload)
+        )
         if payload.location:
             post.set_location(payload.location.latitude, payload.location.longitude)
         persisted = await self._persist_with_idempotency(post, payload, user=user)

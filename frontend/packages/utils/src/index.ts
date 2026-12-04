@@ -68,6 +68,7 @@ export {
   frameAspectRatio,
   isThumbnailVariant,
   feedObjectFitForKind,
+  orientationFromKnownSize,
   publicationMediaGridLayout,
   slicePublicationMediaForGrid,
   viewerObjectFit,

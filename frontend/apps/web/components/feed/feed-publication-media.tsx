@@ -12,8 +12,10 @@ import { PublicationMediaGrid, slicePublicationMediaForGrid } from "@/components
 import type { FeedMediaViewerItem } from "@/lib/feed/feed-media-viewer-session";
 import { useAuthorizedMediaSource } from "@/hooks/use-authorized-media-source";
 import { openFeedMediaViewer } from "@/lib/feed/feed-media-viewer-session";
+import type { FeedMedia } from "@yunicity/types";
 import {
   classifyMediaOrientation,
+  orientationFromKnownSize,
   type MediaOrientation,
 } from "@yunicity/utils";
 
@@ -52,19 +54,29 @@ function IconPlay() {
 function SinglePublicationImage({
   mediaUrl,
   label,
+  knownOrientation,
 }: {
   mediaUrl: string;
   label: string;
+  /**
+   * Orientation servie par l'API (MEDIA-03), connue AVANT le chargement.
+   * `null` : inconnue — le cadre part en portrait par défaut, comme avant.
+   */
+  knownOrientation: MediaOrientation | null;
 }) {
   const { status, objectUrl, retry, markDisplayed, markDecodeFailed } =
     useAuthorizedMediaSource(mediaUrl);
-  const [orientation, setOrientation] = useState<MediaOrientation | null>(null);
+  // Connue d'avance : le cadre est juste DÈS le premier rendu. Le décodage ne la remet
+  // jamais en cause — même règle que le carrousel : UNE décision par média. Inconnue :
+  // la première mesure décide, exactement comme avant. L'appelant rend ce composant
+  // avec `key={mediaUrl}`, donc un autre média repart d'un état neuf.
+  const [orientation, setOrientation] = useState<MediaOrientation | null>(knownOrientation);
 
   const onDisplayed = useCallback(
     (size?: MediaIntrinsicSize) => {
       if (size) {
         const next = classifyMediaOrientation(size.width, size.height);
-        if (next) setOrientation(next);
+        if (next) setOrientation((previous) => previous ?? next);
       }
       markDisplayed();
     },
@@ -281,11 +293,18 @@ function MultiPublicationMediaTile({
 export function FeedPublicationMedia({
   mediaUrl,
   mediaUrls,
+  mediaItems,
   label,
 }: {
   mediaUrl?: string | null;
   /** Liste ordonnée — si absente, `mediaUrl` seul. */
   mediaUrls?: string[] | null;
+  /**
+   * Médias tels que le fil les restitue, pour leurs dimensions éventuelles (MEDIA-03).
+   * Les URL restent la source de vérité du rendu : un média sans entrée ici, ou sans
+   * dimensions, garde simplement le cadre par défaut.
+   */
+  mediaItems?: readonly FeedMedia[] | null;
   label?: string;
 }) {
   const alt = label?.trim() ? label.trim() : "Image de la publication";
@@ -294,12 +313,27 @@ export function FeedPublicationMedia({
 
   if (urls.length === 0) return null;
 
+  const knownOrientationOf = (url: string): MediaOrientation | null => {
+    const item = mediaItems?.find(
+      (media) => media.media_type === "image" && media.url.trim() === url,
+    );
+    return orientationFromKnownSize(item);
+  };
+
   if (urls.length === 1) {
     const url = urls[0]!;
     if (isVideoMediaUrl(url)) {
       return <SinglePublicationVideo mediaUrl={url} />;
     }
-    return <SinglePublicationImage mediaUrl={url} label={alt} />;
+    return (
+      <SinglePublicationImage
+        // L'état d'orientation appartient à CE média : un autre média repart à neuf.
+        key={url}
+        mediaUrl={url}
+        label={alt}
+        knownOrientation={knownOrientationOf(url)}
+      />
+    );
   }
 
   /**
@@ -315,7 +349,15 @@ export function FeedPublicationMedia({
    */
   const hasVideo = urls.some((url) => isVideoMediaUrl(url));
   if (!hasVideo) {
-    return <FeedPublicationCarousel urls={urls} label={alt} />;
+    return (
+      <FeedPublicationCarousel
+        // Une autre liste de photos est un autre carrousel : son cadre repart à neuf.
+        key={urls.join("\n")}
+        urls={urls}
+        label={alt}
+        firstKnownOrientation={knownOrientationOf(urls[0]!)}
+      />
+    );
   }
 
   const { visible, overflowCount } = slicePublicationMediaForGrid(urls);

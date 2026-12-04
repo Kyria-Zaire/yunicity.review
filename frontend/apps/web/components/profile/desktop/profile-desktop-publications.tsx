@@ -262,6 +262,7 @@ export function ProfileDesktopPublications({
                   {isPhotoLot ? (
                     <FeedPublicationMedia
                       mediaUrls={medias.map((media) => media.url)}
+                      mediaItems={medias}
                       label={text || undefined}
                     />
                   ) : (

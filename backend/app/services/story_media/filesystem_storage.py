@@ -17,6 +17,7 @@ from app.services.story_media.storage_keys import (
 )
 from app.services.story_media.storage_keys import (
     assert_valid_story_media_key,
+    assert_valid_story_media_metadata_key,
     assert_valid_story_media_variant_key,
     story_media_api_url,
 )
@@ -88,6 +89,44 @@ class StoryMediaFilesystemStorage:
         concurrentes du meme fichier ne peuvent pas produire un fichier
         tronque, meme si le verrou applicatif est contourne."""
         dest = self._dest_for_variant_key(variant_key)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, dest)
+        except Exception:
+            if tmp.exists():
+                tmp.unlink()
+            raise
+
+    # ── Metadonnees derivees (MEDIA-03-INTRINSIC-DIMENSIONS) ────────────────
+    # Cles `derived/meta/...`, validees par LEUR garde-fou. Comme les variantes,
+    # ces methodes ne savent construire ni une cle `stories/...`, ni une variante.
+
+    def _dest_for_metadata_key(self, metadata_key: str) -> Path:
+        key = assert_valid_story_media_metadata_key(metadata_key)
+        dest = (self._root / key).resolve()
+        try:
+            dest.relative_to(self._root.resolve())
+        except ValueError as exc:
+            raise AppError(
+                status_code=400,
+                code="STORY_MEDIA_INVALID_STORAGE_KEY",
+                detail="Clé de stockage média invalide.",
+            ) from exc
+        return dest
+
+    def read_metadata(self, metadata_key: str) -> bytes | None:
+        """Metadonnees ecrites a l'envoi, ou `None` (media anterieur, video…)."""
+        dest = self._dest_for_metadata_key(metadata_key)
+        if not dest.is_file():
+            return None
+        return dest.read_bytes()
+
+    def write_metadata(self, metadata_key: str, data: bytes) -> None:
+        """Remplacement ATOMIQUE, comme `write_variant` : un lecteur concurrent lit
+        l'ancien fichier entier ou le nouveau entier, jamais un JSON tronque."""
+        dest = self._dest_for_metadata_key(metadata_key)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_name(f".{dest.name}.{uuid.uuid4().hex}.tmp")
         try:

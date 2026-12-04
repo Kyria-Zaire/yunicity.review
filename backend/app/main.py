@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -38,9 +39,19 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     story_media_warnings = validate_story_media_storage_config(settings)
     for warning in story_media_warnings:
         logger.warning("story_media_storage_config: %s", warning)
+    # MEDIA-03 : opérations de métadonnées ouvertes pour CE cycle (voir leur arrêt).
+    from app.services.story_media.metadata_lifecycle import (
+        start_metadata_operations,
+        stop_metadata_operations,
+    )
+
+    start_metadata_operations()
     yield
     await close_redis()
     await dispose_db()
+    # Arrêt ordonné : admission fermée, fin réelle des opérations admises, puis
+    # fermeture des clients. Bloquant, donc HORS de la boucle.
+    await asyncio.to_thread(stop_metadata_operations)
 
 
 class MediaStaticFiles(StaticFiles):
