@@ -16,6 +16,10 @@ from app.core.passport_constants import (
 )
 from app.core.passport_level_rules import tier_can_access
 from app.core.passport_qr import build_qr_payload
+from app.core.passport_redemption_cursor import (
+    decode_passport_redemption_cursor,
+    encode_passport_redemption_cursor,
+)
 from app.core.passport_tokens import generate_passport_number, generate_qr_token_placeholder
 from app.models.local_stamp import CitizenLocalStamp
 from app.models.passport import (
@@ -27,6 +31,9 @@ from app.models.passport import (
 from app.models.user import User
 from app.repositories.local_stamp_repository import LocalStampRepository
 from app.repositories.partner_offer_repository import PartnerOfferRepository
+from app.repositories.passport_redemption_history_repository import (
+    PassportRedemptionHistoryRepository,
+)
 from app.repositories.passport_repository import PassportRepository
 from app.repositories.post_repository import PostRepository
 from app.repositories.profile_repository import ProfileRepository
@@ -41,6 +48,10 @@ from app.schemas.passport import (
     PassportStatsResponse,
     PassportTierListResponse,
     PassportTierResponse,
+)
+from app.schemas.passport_redemption_history import (
+    PassportRedemptionHistoryItem,
+    PassportRedemptionHistoryResponse,
 )
 from app.schemas.scan import PassportQrResponse
 from app.services.local_stamp_service import LocalStampService
@@ -126,6 +137,42 @@ class PassportService:
         items.extend(self._memory_stamp_response(s) for s in local_stamps)
         items.sort(key=lambda item: item.stamped_at, reverse=True)
         return PassportStampListResponse(items=items, total=len(items))
+
+    async def list_redemptions(
+        self,
+        user: User,
+        *,
+        limit: int,
+        cursor: str | None,
+    ) -> PassportRedemptionHistoryResponse:
+        """Used offers of the ACTIVE Passport of ``user`` — read only.
+
+        The Passport comes from the session, never from the request; the cursor only
+        positions the page inside that Passport's rows.
+        """
+        passport = await self._require_active_passport(user.id)
+        after = decode_passport_redemption_cursor(cursor) if cursor else None
+        rows = await PassportRedemptionHistoryRepository(self._session).list_completed_page(
+            passport.id, limit=limit + 1, after=after
+        )
+        page = rows[:limit]
+        next_cursor = (
+            encode_passport_redemption_cursor(page[-1].redeemed_at, page[-1].id)
+            if len(rows) > limit
+            else None
+        )
+        return PassportRedemptionHistoryResponse(
+            items=[
+                PassportRedemptionHistoryItem(
+                    id=row.id,
+                    redeemed_at=row.redeemed_at,
+                    offer_title=row.offer_title,
+                    partner_name=row.partner_name,
+                )
+                for row in page
+            ],
+            next_cursor=next_cursor,
+        )
 
     @staticmethod
     def _visit_stamp_response(stamp: PassportStamp) -> PassportStampResponse:

@@ -18,7 +18,9 @@ import {
 } from "@/components/passport/medium";
 import { PassportMobileHeader } from "@/components/passport/mobile";
 import { PassportRulesPanel } from "@/components/passport/passport-rail-panels";
+import { PassportRedemptionsPanel } from "@/components/passport/passport-redemptions-panel";
 import { usePassportDesktopExtras } from "@/hooks/use-passport-desktop-extras";
+import type { PassportRedemptionsState } from "@/hooks/use-passport-redemptions";
 import type {
   PartnerOfferPublic,
   PassportMe,
@@ -50,6 +52,11 @@ type PassportDesktopViewProps = {
   offers: PartnerOfferPublic[];
   stamps: PassportStamp[];
   stampsLoading: boolean;
+  /**
+   * PASSPORT-HISTORY-REDEMPTIONS-01 — chargé par la PAGE, comme les tampons : cette vue
+   * est démontée pendant le chargement des offres, un hook placé ici rechargerait.
+   */
+  redemptions: PassportRedemptionsState;
   offersMessage?: string | null;
   savedEventsCount?: number;
 };
@@ -90,6 +97,7 @@ export function PassportDesktopView({
   offers,
   stamps,
   stampsLoading,
+  redemptions,
   offersMessage,
   savedEventsCount = 0,
 }: PassportDesktopViewProps) {
@@ -312,6 +320,9 @@ export function PassportDesktopView({
                 activityItems={activityItems}
                 onOpenHistory={() => scrollTo("passport-desktop-history", "history")}
               />
+              <div className="mt-4">
+                <PassportRedemptionsPanel state={redemptions} variant="medium" />
+              </div>
             </div>
 
             <PassportDesktopPartnersRail partners={partners} />
@@ -344,6 +355,7 @@ export function PassportDesktopView({
             savedOffers={savedOffers}
             activityItems={activityItems}
             onOpenHistory={() => scrollTo("passport-desktop-history", "history")}
+            redemptions={redemptions}
           />
         )}
       </div>

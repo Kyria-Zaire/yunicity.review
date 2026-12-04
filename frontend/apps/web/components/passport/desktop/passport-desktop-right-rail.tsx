@@ -6,6 +6,8 @@ import {
   PassportRulesPanel,
   PassportSavedPanel,
 } from "@/components/passport/passport-rail-panels";
+import { PassportRedemptionsPanel } from "@/components/passport/passport-redemptions-panel";
+import type { PassportRedemptionsState } from "@/hooks/use-passport-redemptions";
 import type { PartnerOfferPublic } from "@yunicity/types";
 import type { PassportDesktopActivityItem } from "@yunicity/utils";
 
@@ -17,6 +19,7 @@ type PassportDesktopRightRailProps = {
   savedOffers: PartnerOfferPublic[];
   activityItems: PassportDesktopActivityItem[];
   onOpenHistory: () => void;
+  redemptions: PassportRedemptionsState;
 };
 
 export function PassportDesktopRightRail({
@@ -27,6 +30,7 @@ export function PassportDesktopRightRail({
   savedOffers,
   activityItems,
   onOpenHistory,
+  redemptions,
 }: PassportDesktopRightRailProps) {
   return (
     <aside
@@ -45,6 +49,7 @@ export function PassportDesktopRightRail({
           étapes ». Sa reconstruction relève de PASSPORT-PROGRESS-COPY-01. */}
       <PassportSavedPanel savedOffers={savedOffers} />
       <PassportActivityPanel activityItems={activityItems} onOpenHistory={onOpenHistory} />
+      <PassportRedemptionsPanel state={redemptions} />
       <PassportRulesPanel />
     </aside>
   );

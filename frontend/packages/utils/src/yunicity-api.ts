@@ -44,6 +44,8 @@ import type {
   PassportChallengesResponse,
   PassportMe,
   PassportOverviewResponse,
+  PassportRedemptionHistoryParams,
+  PassportRedemptionHistoryResponse,
   PassportStampClaimResult,
   PassportStampListResponse,
   PostCreatePayload,
@@ -480,6 +482,12 @@ export class YunicityApi {
 
   listPassportStamps(): Promise<PassportStampListResponse> {
     return this.passport.listStamps();
+  }
+
+  listPassportRedemptions(
+    params?: PassportRedemptionHistoryParams,
+  ): Promise<PassportRedemptionHistoryResponse> {
+    return this.passport.listRedemptions(params);
   }
 
   claimPassportStamp(token: string): Promise<PassportStampClaimResult> {

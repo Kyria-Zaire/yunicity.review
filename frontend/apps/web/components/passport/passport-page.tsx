@@ -8,6 +8,7 @@ import { PassportLoadingState } from "@/components/passport/passport-loading-sta
 import { usePassportMe } from "@/hooks/use-passport-me";
 import { usePassportMobileExtras } from "@/hooks/use-passport-mobile-extras";
 import { usePassportOffers } from "@/hooks/use-passport-offers";
+import { usePassportRedemptions } from "@/hooks/use-passport-redemptions";
 import { usePassportStamps } from "@/hooks/use-passport-stamps";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { yunicityBtnPrimaryLg } from "@/lib/brand-classes";
@@ -41,6 +42,9 @@ export function PassportPage() {
   const passportActive =
     !needsActivation && !isSessionExpired && !!overview && !!badges && !!challenges;
   const { stamps, isLoading: stampsLoading } = usePassportStamps(passportActive);
+  // PASSPORT-HISTORY-REDEMPTIONS-01 : ici et non dans la vue, démontée pendant le
+  // chargement des offres (un seul chargement pour les deux montages du panneau).
+  const redemptions = usePassportRedemptions(passportActive);
   const {
     offers,
     isLoading: offersLoading,
@@ -162,6 +166,7 @@ export function PassportPage() {
               offers={offers}
               stamps={stamps}
               stampsLoading={stampsLoading}
+              redemptions={redemptions}
               offersMessage={offersMessage}
             />
           )}

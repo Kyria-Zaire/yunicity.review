@@ -3,6 +3,8 @@ import type {
   PassportActivateRequest,
   PassportMe,
   PassportQr,
+  PassportRedemptionHistoryParams,
+  PassportRedemptionHistoryResponse,
   PassportStampClaimResult,
   PassportStampListResponse,
   PassportTierListResponse,
@@ -62,6 +64,22 @@ export class PassportApi extends ApiClientBase {
 
   listOffers(): Promise<PartnerOfferPublicListResponse> {
     return this.getJson<PartnerOfferPublicListResponse>("/passport/offers");
+  }
+
+  /** Avantages utilisés du Passport actif de la session (lecture seule, curseur opaque). */
+  listRedemptions(
+    params: PassportRedemptionHistoryParams = {},
+  ): Promise<PassportRedemptionHistoryResponse> {
+    const query = new URLSearchParams();
+    if (params.limit !== undefined) {
+      query.set("limit", String(params.limit));
+    }
+    if (params.cursor) {
+      query.set("cursor", params.cursor);
+    }
+    const search = query.toString();
+    const suffix = search ? `?${search}` : "";
+    return this.getJson<PassportRedemptionHistoryResponse>(`/passport/me/redemptions${suffix}`);
   }
 
   claimStamp(token: string): Promise<PassportStampClaimResult> {

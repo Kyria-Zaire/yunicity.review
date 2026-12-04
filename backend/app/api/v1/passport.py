@@ -22,6 +22,12 @@ from app.schemas.passport import (
     PassportStampListResponse,
     PassportTierListResponse,
 )
+from app.schemas.passport_redemption_history import (
+    PASSPORT_REDEMPTION_HISTORY_CURSOR_MAX_LENGTH,
+    PASSPORT_REDEMPTION_HISTORY_PAGE_SIZE_DEFAULT,
+    PASSPORT_REDEMPTION_HISTORY_PAGE_SIZE_MAX,
+    PassportRedemptionHistoryResponse,
+)
 from app.schemas.passport_stamp_claim import StampClaimRequest, StampClaimResponse
 from app.schemas.scan import PassportQrResponse
 from app.services.passport_service import PassportService
@@ -65,6 +71,30 @@ async def get_passport_qr(
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> PassportQrResponse:
     return await PassportService(session).get_qr(current_user)
+
+
+@router.get("/me/redemptions", response_model=PassportRedemptionHistoryResponse)
+async def list_passport_redemptions(
+    current_user: Annotated[User, Depends(require_authenticated_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+    limit: int = Query(
+        default=PASSPORT_REDEMPTION_HISTORY_PAGE_SIZE_DEFAULT,
+        ge=1,
+        le=PASSPORT_REDEMPTION_HISTORY_PAGE_SIZE_MAX,
+    ),
+    cursor: str | None = Query(
+        default=None,
+        min_length=1,
+        max_length=PASSPORT_REDEMPTION_HISTORY_CURSOR_MAX_LENGTH,
+    ),
+) -> PassportRedemptionHistoryResponse:
+    """PASSPORT-HISTORY-REDEMPTIONS-01 — used offers of the caller's ACTIVE Passport.
+
+    Read only. No parameter can target another user or Passport.
+    """
+    return await PassportService(session).list_redemptions(
+        current_user, limit=limit, cursor=cursor
+    )
 
 
 @router.get("/me", response_model=PassportMeResponse)
