@@ -16,7 +16,10 @@ import { TribeJoinRequestsSection } from "@/components/tribes/tribe-join-request
 import { TribeMembersSection } from "@/components/tribes/tribe-members-section";
 import { TribeModerationPanel } from "@/components/tribes/tribe-moderation-panel";
 import { TribeWallSection } from "@/components/tribes/tribe-wall-section";
-import { useTribeDetailSectionScroll } from "@/hooks/use-tribe-detail-section-scroll";
+import {
+  type TribeDetailSectionTab,
+  useTribeDetailSectionScroll,
+} from "@/hooks/use-tribe-detail-section-scroll";
 import type { CulturalPlaceListItem, FeedPost, LocalEvent, Tribe, TribeMember } from "@yunicity/types";
 import {
   TRIBE_ARCHIVED_BODY,
@@ -75,10 +78,19 @@ export function TribeDetailDesktopView({
   onShare,
 }: TribeDetailDesktopViewProps) {
   const joinRailRef = useRef<HTMLDivElement>(null);
-  const { activeId, scrollTo, scrollToAnchor } = useTribeDetailSectionScroll<TribeDetailDesktopTabId>(
-    TRIBE_DETAIL_DESKTOP_TABS,
-    "overview",
-  );
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const { activeId, scrollTo, scrollToAnchor, scrollToKeepingTabBar } =
+    useTribeDetailSectionScroll<TribeDetailDesktopTabId>(TRIBE_DETAIL_DESKTOP_TABS, "overview");
+
+  // « Aperçu » suit immédiatement la barre d'onglets, qui n'est pas collante : on garde la
+  // barre visible sous l'en-tête fixe. Les autres onglets défilent comme avant.
+  function selectTab(tab: TribeDetailSectionTab) {
+    if (tab.id === "overview") {
+      scrollToKeepingTabBar(tab, tabBarRef.current);
+      return;
+    }
+    scrollTo(tab);
+  }
 
   const showPrivateGate =
     tribe.visibility === "private_invite" && !tribe.viewer_is_member && !tribe.is_archived;
@@ -171,11 +183,13 @@ export function TribeDetailDesktopView({
           />
 
           <section className="overflow-hidden rounded-2xl border border-neutral-200/90 bg-white shadow-sm">
-            <TribeDetailSectionNav
-              tabs={TRIBE_DETAIL_DESKTOP_TABS}
-              activeId={activeId}
-              onSelect={scrollTo}
-            />
+            <div ref={tabBarRef}>
+              <TribeDetailSectionNav
+                tabs={TRIBE_DETAIL_DESKTOP_TABS}
+                activeId={activeId}
+                onSelect={selectTab}
+              />
+            </div>
 
             <div className="tribe-detail-desktop-grid gap-6 p-4 lg:p-5">
               <div className="min-w-0 space-y-6">
