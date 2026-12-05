@@ -6,6 +6,7 @@ import type { ProfileDesktopPublicContext } from "@/components/profile/desktop/p
 import { ProfileDesktopPublications } from "@/components/profile/desktop/profile-desktop-publications";
 import { ProfileMobilePublicHeader } from "@/components/profile/mobile/profile-mobile-public-header";
 import { ProfileMobilePublicOverview } from "@/components/profile/mobile/profile-mobile-public-overview";
+import { ProfileFollowButton } from "@/components/profile/profile-follow-button";
 import {
   PROFILE_DESKTOP_TAB_SOON,
   buildProfilePublicTribeRailItems,
@@ -41,7 +42,14 @@ export function ProfileMobilePublicScreen({ ctx }: { ctx: ProfileDesktopPublicCo
         <div className="space-y-4">
           {/* PROFILE-HEADER-MOBILE-01 : header propre au mobile ; medium et desktop gardent
               `ProfileDesktopHeader`, inchangé. */}
-          <ProfileMobilePublicHeader profile={profile} activeTab={tab} onTabChange={setTab} />
+          <ProfileMobilePublicHeader
+            profile={profile}
+            activeTab={tab}
+            onTabChange={setTab}
+            followAction={
+              <ProfileFollowButton follow={ctx.follow} displayName={displayName} layout="mobile" />
+            }
+          />
 
           {tab === "overview" ? (
             <ProfileMobilePublicOverview

@@ -8,6 +8,7 @@ import { ProfileDesktopPublicSidebar } from "@/components/profile/desktop/profil
 import { ProfileDesktopPublications } from "@/components/profile/desktop/profile-desktop-publications";
 import { ProfileMediumChromeHeader } from "@/components/profile/medium/profile-medium-chrome-header";
 import { ProfileMediumPublicOverview } from "@/components/profile/medium/profile-medium-public-overview";
+import { ProfileFollowButton } from "@/components/profile/profile-follow-button";
 import type { ProfileDesktopGlanceOuting, ProfileDesktopTribeRailItem } from "@yunicity/utils";
 import { PROFILE_DESKTOP_TAB_SOON, buildProfilePublicTribeRailItems, resolveProfileDesktopNextOuting, type ProfileDesktopTabId } from "@yunicity/utils";
 import { useMemo, useState } from "react";
@@ -41,6 +42,13 @@ export function ProfileMediumPublicScreen({ ctx }: { ctx: ProfileDesktopPublicCo
             onTabChange={setTab}
             mode="visitor"
             tabLayout="medium"
+            followAction={
+              <ProfileFollowButton
+                follow={ctx.follow}
+                displayName={profile.display_name?.trim() || profile.username}
+                layout="desktop"
+              />
+            }
           />
 
           {tab === "overview" ? (

@@ -113,6 +113,19 @@ class ProfileRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_user_id_by_username_any_state(self, username: str) -> uuid.UUID | None:
+        """Résolution INTERNE pseudonyme → identifiant, quel que soit l'état du compte.
+
+        Réservée au retrait d'un suivi (CITIZEN-FOLLOW-01) : un citoyen doit pouvoir
+        cesser de suivre un compte suspendu ou en cours de suppression. Ne renvoie
+        **qu'un identifiant**, jamais un profil, et ne doit alimenter aucune réponse :
+        l'appelant répond de la même façon que la cible existe ou non.
+        """
+        user_id: uuid.UUID | None = await self._session.scalar(
+            select(UserProfile.user_id).where(UserProfile.username == username)
+        )
+        return user_id
+
     async def create_for_user(
         self,
         *,

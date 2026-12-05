@@ -72,6 +72,7 @@ from app.models.tribe import (
     TribeModerationLog,
 )
 from app.models.user import User
+from app.models.user_follow import UserFollow
 from app.models.user_notification import UserNotification
 from app.models.user_profile import ProfileVisibility, UserProfile, UserProfileUsernameHistory
 from app.models.user_subscription import UserSubscription
@@ -151,6 +152,7 @@ __all__ = [
     "Role",
     "RolePermission",
     "User",
+    "UserFollow",
     "UserNotification",
     "UserProfile",
     "UserProfileUsernameHistory",

@@ -7,6 +7,8 @@ import { ProfileDesktopPublicOverview } from "@/components/profile/desktop/profi
 import type { ProfileDesktopProfile } from "@/components/profile/desktop/profile-desktop-profile";
 import { ProfileDesktopPublicSidebar } from "@/components/profile/desktop/profile-desktop-public-sidebar";
 import { ProfileDesktopPublications } from "@/components/profile/desktop/profile-desktop-publications";
+import { ProfileFollowButton } from "@/components/profile/profile-follow-button";
+import type { ProfileFollowController } from "@/hooks/use-profile-follow";
 import type { FeedPost, LocalEvent, NeighborhoodContributionMeItem, Tribe } from "@yunicity/types";
 import type { ProfileDesktopTribeRailItem } from "@yunicity/utils";
 import { PROFILE_DESKTOP_TAB_SOON, buildProfilePublicTribeRailItems, type ProfileDesktopTabId } from "@yunicity/utils";
@@ -19,6 +21,8 @@ export type ProfileDesktopPublicContext = {
   tribes: Tribe[];
   contributions: NeighborhoodContributionMeItem[];
   savedEvents: LocalEvent[];
+  /** CITIZEN-FOLLOW-01 — contrôleur de suivi partagé par les trois formats. */
+  follow: ProfileFollowController;
 };
 
 /** Profil public desktop — mode visiteur (Suivre / Écrire, maquette Léa Martin). */
@@ -45,6 +49,9 @@ export function ProfileDesktopPublicScreen({ ctx }: { ctx: ProfileDesktopPublicC
           activeTab={tab}
           onTabChange={setTab}
           mode="visitor"
+          followAction={
+            <ProfileFollowButton follow={ctx.follow} displayName={displayName} layout="desktop" />
+          }
         />
 
         {tab === "overview" ? (

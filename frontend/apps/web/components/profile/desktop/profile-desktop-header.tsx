@@ -43,6 +43,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { AvatarImage } from "@/components/avatar-image";
 
 const TONE_CLASS = {
@@ -79,6 +80,11 @@ type ProfileDesktopHeaderProps = {
   tabLayout?: "desktop" | "medium";
   /** mobile = header plein écran sans carte · actions visiteur empilées */
   headerLayout?: "desktop" | "medium" | "mobile";
+  /**
+   * CITIZEN-FOLLOW-01 — action de suivi fonctionnelle, à la place du bouton « Suivre »
+   * inopérant (visiteur, medium et desktop). Absente : ancien bouton conservé tel quel.
+   */
+  followAction?: ReactNode;
 };
 
 /** Header cover + identité + tabs — maquette 1. */
@@ -89,6 +95,7 @@ export function ProfileDesktopHeader({
   mode = "owner",
   tabLayout = "desktop",
   headerLayout = "desktop",
+  followAction,
 }: ProfileDesktopHeaderProps) {
   const displayName = profile.display_name?.trim() || profile.username;
   const bannerUrl = resolveProfilePortalHeroImage(profile);
@@ -237,15 +244,17 @@ export function ProfileDesktopHeader({
                 </div>
               ) : (
               <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-                <button
-                  type="button"
-                  disabled
-                  title={PROFILE_DESKTOP_FOLLOW_SOON}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-yunicity-primary px-4 py-2.5 text-sm font-semibold text-white opacity-90 sm:flex-none"
-                >
-                  <UserPlus className="h-4 w-4" aria-hidden />
-                  {PROFILE_DESKTOP_FOLLOW}
-                </button>
+                {followAction ?? (
+                  <button
+                    type="button"
+                    disabled
+                    title={PROFILE_DESKTOP_FOLLOW_SOON}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-yunicity-primary px-4 py-2.5 text-sm font-semibold text-white opacity-90 sm:flex-none"
+                  >
+                    <UserPlus className="h-4 w-4" aria-hidden />
+                    {PROFILE_DESKTOP_FOLLOW}
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled

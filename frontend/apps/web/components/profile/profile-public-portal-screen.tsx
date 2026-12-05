@@ -4,6 +4,7 @@ import { ProfileDesktopPublicScreen } from "@/components/profile/desktop/profile
 import { ProfileMediumPublicScreen } from "@/components/profile/medium/profile-medium-public-screen";
 import { ProfileMobilePublicScreen } from "@/components/profile/mobile/profile-mobile-public-screen";
 import { ProfileAppShell } from "@/components/profile/profile-app-shell";
+import { useProfileFollow } from "@/hooks/use-profile-follow";
 import { useProfilePublicPortalContext } from "@/hooks/use-profile-public-portal-context";
 import type { ProfilePublicPortalTarget } from "@/hooks/use-profile-public-portal-context";
 import {
@@ -18,6 +19,8 @@ type ProfilePublicPortalScreenProps = ProfilePublicPortalTarget;
 /** Profil public d'un autre citoyen — /user/{id} ou /profile/{username}. */
 export function ProfilePublicPortalScreen(props: ProfilePublicPortalScreenProps) {
   const ctx = useProfilePublicPortalContext(props);
+  // CITIZEN-FOLLOW-01 — un seul contrôleur pour les trois formats montés ensemble.
+  const follow = useProfileFollow(ctx.profile?.username ?? null);
 
   if (ctx.loading || ctx.isRedirecting) {
     return (
@@ -77,6 +80,7 @@ export function ProfilePublicPortalScreen(props: ProfilePublicPortalScreenProps)
     tribes: ctx.tribes,
     contributions: ctx.contributions,
     savedEvents: ctx.savedEvents,
+    follow,
   };
 
   return (

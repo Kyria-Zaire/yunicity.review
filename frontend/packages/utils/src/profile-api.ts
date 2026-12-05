@@ -2,6 +2,7 @@ import type {
   FeedListResponse,
   NeighborhoodContributionMeListResponse,
   ProfileCompleteRequest,
+  ProfileFollowState,
   ProfileMe,
   ProfilePublic,
   ProfileUpdateRequest,
@@ -39,6 +40,29 @@ export class ProfileApi extends ApiClientBase {
 
   getPublicProfile(username: string): Promise<ProfilePublic> {
     return this.getJson<ProfilePublic>(`/profile/${encodeURIComponent(username)}`);
+  }
+
+  /** CITIZEN-FOLLOW-01 — session requise ; le suiveur est toujours le citoyen connecté. */
+  getProfileFollow(username: string): Promise<ProfileFollowState> {
+    return this.getJson<ProfileFollowState>(this.followSegment(username));
+  }
+
+  async followProfile(username: string): Promise<ProfileFollowState> {
+    const response = await this.client.fetch(this.apiPath(this.followSegment(username)), {
+      method: "PUT",
+    });
+    return this.readJson<ProfileFollowState>(response);
+  }
+
+  async unfollowProfile(username: string): Promise<ProfileFollowState> {
+    const response = await this.client.fetch(this.apiPath(this.followSegment(username)), {
+      method: "DELETE",
+    });
+    return this.readJson<ProfileFollowState>(response);
+  }
+
+  private followSegment(username: string): string {
+    return `/profile/${encodeURIComponent(username)}/follow`;
   }
 
   getPublicProfileByUserId(userId: string): Promise<ProfilePublic> {

@@ -15,6 +15,7 @@ import {
   resolveProfilePortalHeroImage,
 } from "@yunicity/utils";
 import { MapPin } from "lucide-react";
+import type { ReactNode } from "react";
 
 // TODO(debt): mêmes teintes que `TONE_CLASS` de `profile-desktop-header.tsx`, non exportée ;
 // ce fichier partagé est conservé sans modification dans PROFILE-HEADER-MOBILE-01. À mettre
@@ -32,6 +33,8 @@ type ProfileMobilePublicHeaderProps = {
   profile: ProfileDesktopProfile;
   activeTab: ProfileDesktopTabId;
   onTabChange: (tab: ProfileDesktopTabId) => void;
+  /** CITIZEN-FOLLOW-01 — action de suivi, pleine largeur sous l'identité (option M1). */
+  followAction?: ReactNode;
 };
 
 /**
@@ -39,13 +42,15 @@ type ProfileMobilePublicHeaderProps = {
  *
  * Couverture 96 px, avatar 80 px ; badge, nom et identifiant à côté de l'avatar ; bio pleine
  * largeur ; ville si disponible ; intérêts sur une ligne défilante ; onglets défilants.
- * Volontairement ABSENTS : actions indisponibles (Suivre, Écrire, Partager, …), date
+ * CITIZEN-FOLLOW-01 : le bouton « Suivre » revient, sous l'identité, à position fixe (il ne
+ * bouge pas quand la bio se déplie). Toujours ABSENTS : Écrire, Partager, « … », date
  * « Membre depuis » (absente de l'API publique) et tout compteur.
  */
 export function ProfileMobilePublicHeader({
   profile,
   activeTab,
   onTabChange,
+  followAction,
 }: ProfileMobilePublicHeaderProps) {
   const displayName = profile.display_name?.trim() || profile.username;
   const bannerUrl = resolveProfilePortalHeroImage(profile);
@@ -106,6 +111,12 @@ export function ProfileMobilePublicHeader({
           <p className="text-[13px] text-neutral-500 [overflow-wrap:anywhere]">@{profile.username}</p>
         </div>
       </div>
+
+      {followAction ? (
+        <div className="px-4 pt-3" data-profile-mobile-public-follow="">
+          {followAction}
+        </div>
+      ) : null}
 
       {bio ? <ProfileMobilePublicBio bio={bio} /> : null}
 

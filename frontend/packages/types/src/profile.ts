@@ -32,6 +32,11 @@ export interface ProfilePublic {
   interests: string[];
 }
 
+/** CITIZEN-FOLLOW-01 — relation du citoyen connecté envers un profil ; jamais un compteur. */
+export interface ProfileFollowState {
+  following: boolean;
+}
+
 export interface ProfileUpdateRequest {
   display_name?: string | null;
   bio?: string | null;

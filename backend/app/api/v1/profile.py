@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Query, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -12,11 +12,20 @@ from app.core.dependencies import (
     get_current_user_optional,
     require_authenticated_user,
 )
+from app.core.follow_constants import (
+    FOLLOW_READ_IP_LIMIT,
+    FOLLOW_READ_USER_LIMIT,
+    FOLLOW_READ_WINDOW_SECONDS,
+    FOLLOW_WRITE_IP_LIMIT,
+    FOLLOW_WRITE_USER_LIMIT,
+    FOLLOW_WRITE_WINDOW_SECONDS,
+)
 from app.core.profile_media_constants import ProfileMediaKind
 from app.core.rate_limit import enforce_rate_limit
 from app.db.session import get_db
 from app.models.user import User
 from app.schemas.feed import FeedListResponse
+from app.schemas.follow import FollowStateResponse
 from app.schemas.neighborhood import NeighborhoodContributionMeListResponse
 from app.schemas.profile import (
     ProfileCompleteRequest,
@@ -27,6 +36,7 @@ from app.schemas.profile import (
     UsernameChangeRequest,
 )
 from app.schemas.tribe import TribeListResponse
+from app.services.follow_service import FollowService
 from app.services.profile_media_service import ProfileMediaService
 from app.services.profile_public_context_service import ProfilePublicContextService
 from app.services.profile_public_feed_service import ProfilePublicFeedService
@@ -189,6 +199,70 @@ async def get_public_profile_tribes(
         viewer=current_user,
         limit=limit,
     )
+
+
+# CITIZEN-FOLLOW-01 — state of the signed-in citizen only, never cached.
+_FOLLOW_NO_STORE = {"Cache-Control": "private, no-store"}
+
+
+async def _limit_follow_reads(request: Request, user: User) -> None:
+    await enforce_rate_limit(
+        f"follow:read:{user.id}", FOLLOW_READ_USER_LIMIT, FOLLOW_READ_WINDOW_SECONDS
+    )
+    await enforce_rate_limit(
+        f"follow:read:ip:{_client_ip(request)}", FOLLOW_READ_IP_LIMIT, FOLLOW_READ_WINDOW_SECONDS
+    )
+
+
+async def _limit_follow_writes(request: Request, user: User) -> None:
+    # PUT and DELETE share one counter.
+    await enforce_rate_limit(
+        f"follow:write:{user.id}", FOLLOW_WRITE_USER_LIMIT, FOLLOW_WRITE_WINDOW_SECONDS
+    )
+    await enforce_rate_limit(
+        f"follow:write:ip:{_client_ip(request)}",
+        FOLLOW_WRITE_IP_LIMIT,
+        FOLLOW_WRITE_WINDOW_SECONDS,
+    )
+
+
+@router.get("/{username}/follow", response_model=FollowStateResponse)
+async def get_profile_follow(
+    username: str,
+    request: Request,
+    response: Response,
+    current_user: Annotated[User, Depends(require_authenticated_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> FollowStateResponse:
+    await _limit_follow_reads(request, current_user)
+    response.headers.update(_FOLLOW_NO_STORE)
+    return await FollowService(session).get_state(current_user, username)
+
+
+@router.put("/{username}/follow", response_model=FollowStateResponse)
+async def put_profile_follow(
+    username: str,
+    request: Request,
+    response: Response,
+    current_user: Annotated[User, Depends(require_authenticated_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> FollowStateResponse:
+    await _limit_follow_writes(request, current_user)
+    response.headers.update(_FOLLOW_NO_STORE)
+    return await FollowService(session).follow(current_user, username)
+
+
+@router.delete("/{username}/follow", response_model=FollowStateResponse)
+async def delete_profile_follow(
+    username: str,
+    request: Request,
+    response: Response,
+    current_user: Annotated[User, Depends(require_authenticated_user)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> FollowStateResponse:
+    await _limit_follow_writes(request, current_user)
+    response.headers.update(_FOLLOW_NO_STORE)
+    return await FollowService(session).unfollow(current_user, username)
 
 
 @router.get("/{username}", response_model=ProfilePublicResponse)

@@ -236,6 +236,31 @@ class ProfileService:
             interests=list(profile.interests),
         )
 
+    async def resolve_viewable_user_id(
+        self,
+        username: str,
+        *,
+        viewer: User | None,
+    ) -> uuid.UUID:
+        """Identifiant du titulaire d'un profil que ``viewer`` peut afficher.
+
+        Mêmes règles et même 404 uniforme que :meth:`get_public_by_username`, sans
+        construire la réponse publique : sert aux actions sur un profil (suivi).
+        """
+        normalized = normalize_username(username)
+        profile = (
+            await self._profiles.get_by_username(normalized)
+            if is_valid_username_format(normalized)
+            else None
+        )
+        if profile is None or not self._can_view_profile(profile, viewer=viewer):
+            raise AppError(
+                status_code=404,
+                code="PROFILE_NOT_FOUND",
+                detail="Profil introuvable.",
+            )
+        return profile.user_id
+
     async def get_public_by_user_id(
         self,
         user_id: uuid.UUID,

@@ -51,6 +51,7 @@ import type {
   PostCreatePayload,
   PostMediaUploadResponse,
   ProfileCompleteRequest,
+  ProfileFollowState,
   ProfilePublic,
   ProfileUpdateRequest,
   PushSubscription,
@@ -418,6 +419,18 @@ export class YunicityApi {
 
   getPublicProfileByUserId(userId: string): Promise<ProfilePublic> {
     return this.profile.getPublicProfileByUserId(userId);
+  }
+
+  getProfileFollow(username: string): Promise<ProfileFollowState> {
+    return this.profile.getProfileFollow(username);
+  }
+
+  followProfile(username: string): Promise<ProfileFollowState> {
+    return this.profile.followProfile(username);
+  }
+
+  unfollowProfile(username: string): Promise<ProfileFollowState> {
+    return this.profile.unfollowProfile(username);
   }
 
   getPublicProfilePosts(username: string, limit = 12) {
