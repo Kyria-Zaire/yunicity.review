@@ -188,6 +188,11 @@ export const PASSPORT_DESKTOP_ACTIVITY_TITLE = "Activité récente";
 export const PASSPORT_DESKTOP_ACTIVITY_VIEW_ALL = "Voir l'historique";
 export const PASSPORT_DESKTOP_ACTIVITY_EMPTY =
   "Vos actions validées apparaîtront ici.";
+// PASSPORT-STAMPS-STATES-01 (C6) : jamais de message serveur dans le panneau.
+export const PASSPORT_DESKTOP_ACTIVITY_LOADING = "Chargement de votre activité…";
+export const PASSPORT_DESKTOP_ACTIVITY_ERROR = "Impossible de charger votre activité.";
+export const PASSPORT_DESKTOP_ACTIVITY_RETRY = "Réessayer";
+export const PASSPORT_DESKTOP_ACTIVITY_REFRESH_FAILED = "Activité non actualisée.";
 
 export const PASSPORT_DESKTOP_RULES_TITLE = "Des règles transparentes";
 export const PASSPORT_DESKTOP_RULES_BODY =

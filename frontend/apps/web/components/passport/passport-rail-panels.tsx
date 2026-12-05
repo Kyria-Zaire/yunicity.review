@@ -3,10 +3,15 @@
 import { CulturalImage } from "@/components/culture/cultural-image";
 import { PassportBookletIcon } from "@/components/passport/passport-booklet-icon";
 import { usePassportQrImage } from "@/hooks/use-passport-qr-image";
+import type { PassportStampsState } from "@/hooks/use-passport-stamps";
 import type { PartnerOfferPublic } from "@yunicity/types";
 import type { PassportDesktopActivityItem } from "@yunicity/utils";
 import {
   PASSPORT_DESKTOP_ACTIVITY_EMPTY,
+  PASSPORT_DESKTOP_ACTIVITY_ERROR,
+  PASSPORT_DESKTOP_ACTIVITY_LOADING,
+  PASSPORT_DESKTOP_ACTIVITY_REFRESH_FAILED,
+  PASSPORT_DESKTOP_ACTIVITY_RETRY,
   PASSPORT_DESKTOP_ACTIVITY_TITLE,
   PASSPORT_DESKTOP_ACTIVITY_VIEW_ALL,
   PASSPORT_DESKTOP_QR_ERROR,
@@ -265,22 +270,56 @@ export function PassportSavedPanel({ savedOffers, variant = "rail" }: PassportSa
 }
 
 type PassportActivityPanelProps = {
+  /** PASSPORT-STAMPS-STATES-01 — état UNIQUE de la page, partagé par les deux copies montées. */
+  state: PassportStampsState;
+  /** Éléments dérivés de `state.items` (vides hors `ready`). */
   activityItems: PassportDesktopActivityItem[];
   onOpenHistory: () => void;
   variant?: PassportPanelVariant;
 };
 
+const ACTIVITY_SKELETON_ROWS = ["a", "b", "c"] as const;
+
+function ActivityRetryButton({ onRetry, disabled }: { onRetry: () => void; disabled?: boolean }) {
+  return (
+    <button
+      type="button"
+      onClick={onRetry}
+      disabled={disabled}
+      className="mt-1 inline-flex min-h-11 items-center text-sm font-semibold text-yunicity-primary hover:underline disabled:cursor-wait disabled:text-neutral-500 disabled:no-underline"
+    >
+      {PASSPORT_DESKTOP_ACTIVITY_RETRY}
+    </button>
+  );
+}
+
+/**
+ * « Activité récente » — quatre états (PASSPORT-STAMPS-STATES-01) : chargement, erreur avec
+ * « Réessayer », vide (réponse réussie sans tampon), succès. Le message vide n'apparaît QUE
+ * pour une réponse réussie vide ; jamais pendant un chargement ni sur une erreur.
+ */
 export function PassportActivityPanel({
+  state,
   activityItems,
   onOpenHistory,
   variant = "rail",
 }: PassportActivityPanelProps) {
+  const isLoading = state.status === "idle" || state.status === "loading";
+  const visibleState = isLoading
+    ? "loading"
+    : state.status === "error"
+      ? "error"
+      : activityItems.length === 0
+        ? "empty"
+        : "success";
+
   return (
     <section
       id={panelId(variant, "history")}
       data-passport-anchor={panelAnchor("history")}
       className="scroll-mt-28 feed-desktop-surface overflow-hidden"
       aria-labelledby={panelId(variant, "activity-title")}
+      aria-busy={isLoading || state.isRefreshing}
     >
       <div className="border-b border-neutral-100 px-4 py-3">
         <h2 id={panelId(variant, "activity-title")} className="text-sm font-bold text-neutral-900">
@@ -288,10 +327,34 @@ export function PassportActivityPanel({
         </h2>
       </div>
 
-      {activityItems.length === 0 ? (
-        <p className="px-4 py-4 text-sm text-neutral-500">{PASSPORT_DESKTOP_ACTIVITY_EMPTY}</p>
+      {visibleState === "loading" ? (
+        <div data-passport-activity-state="loading">
+          <p className="sr-only" role="status">
+            {PASSPORT_DESKTOP_ACTIVITY_LOADING}
+          </p>
+          <div className="divide-y divide-neutral-100" aria-hidden>
+            {ACTIVITY_SKELETON_ROWS.map((row) => (
+              <div key={row} className="flex items-start gap-3 px-4 py-3">
+                <span className="h-8 w-8 shrink-0 animate-pulse rounded-full bg-neutral-100 motion-reduce:animate-none" />
+                <div className="min-w-0 flex-1">
+                  <div className="h-3.5 w-2/3 animate-pulse rounded bg-neutral-100 motion-reduce:animate-none" />
+                  <div className="mt-2 h-3 w-1/3 animate-pulse rounded bg-neutral-100 motion-reduce:animate-none" />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      ) : visibleState === "error" ? (
+        <div className="px-4 py-4" data-passport-activity-state="error" role="alert">
+          <p className="text-sm text-neutral-800">{PASSPORT_DESKTOP_ACTIVITY_ERROR}</p>
+          <ActivityRetryButton onRetry={state.reload} />
+        </div>
+      ) : visibleState === "empty" ? (
+        <p className="px-4 py-4 text-sm text-neutral-500" data-passport-activity-state="empty">
+          {PASSPORT_DESKTOP_ACTIVITY_EMPTY}
+        </p>
       ) : (
-        <ul className="divide-y divide-neutral-100">
+        <ul className="divide-y divide-neutral-100" data-passport-activity-state="success">
           {activityItems.map((item) => (
             <li key={item.id} className="px-4 py-3">
               <div className="flex items-start gap-3">
@@ -308,6 +371,18 @@ export function PassportActivityPanel({
           ))}
         </ul>
       )}
+
+      {state.status === "ready" && state.refreshFailed ? (
+        // Dernière réponse réussie conservée au-dessus : avertissement discret, non bloquant.
+        <div
+          className="border-t border-neutral-100 px-4 py-3"
+          data-passport-activity-refresh-failed=""
+          role="status"
+        >
+          <p className="text-xs text-neutral-700">{PASSPORT_DESKTOP_ACTIVITY_REFRESH_FAILED}</p>
+          <ActivityRetryButton onRetry={state.reload} disabled={state.isRefreshing} />
+        </div>
+      ) : null}
 
       <div className="border-t border-neutral-100 p-3">
         <button

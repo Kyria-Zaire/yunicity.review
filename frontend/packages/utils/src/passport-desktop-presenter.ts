@@ -26,7 +26,8 @@ export type PassportDesktopNextStep = {
   category: string;
   href: string;
   tone: "blue" | "green" | "orange";
-  done: boolean;
+  /** `null` : état inconnu (données non chargées) — rendu neutre, ni « À faire » ni « Validé ». */
+  done: boolean | null;
 };
 
 export type PassportDesktopActivityItem = {
@@ -38,20 +39,22 @@ export type PassportDesktopActivityItem = {
 };
 
 export function buildPassportDesktopNextSteps(input: {
-  stampsCount: number;
+  /** `null` tant que les tampons sont inconnus (chargement, erreur) : jamais lu comme zéro. */
+  stampsCount: number | null;
   savedEventsCount: number;
   redemptionsCount: number;
 }): PassportDesktopNextStep[] {
-  const doneById: Record<string, boolean> = {
-    discover_place: input.stampsCount > 0,
+  const doneById: Record<string, boolean | null> = {
+    discover_place: input.stampsCount === null ? null : input.stampsCount > 0,
     join_event: input.savedEventsCount > 0,
     use_offer: input.redemptionsCount > 0,
   };
 
-  return PASSPORT_DESKTOP_NEXT_STEPS.map((step) => ({
-    ...step,
-    done: doneById[step.id] ?? false,
-  }));
+  return PASSPORT_DESKTOP_NEXT_STEPS.map((step) => {
+    // `??` ferait d'un `null` (inconnu) un `false` (« À faire ») : seul l'absent vaut faux.
+    const done = doneById[step.id];
+    return { ...step, done: done === undefined ? false : done };
+  });
 }
 
 /** Every recent-activity entry is tied to a place: same pin icon whatever its rank. */

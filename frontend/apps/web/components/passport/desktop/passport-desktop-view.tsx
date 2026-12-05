@@ -21,11 +21,11 @@ import { PassportRulesPanel } from "@/components/passport/passport-rail-panels";
 import { PassportRedemptionsPanel } from "@/components/passport/passport-redemptions-panel";
 import { usePassportDesktopExtras } from "@/hooks/use-passport-desktop-extras";
 import type { PassportRedemptionsState } from "@/hooks/use-passport-redemptions";
+import type { PassportStampsState } from "@/hooks/use-passport-stamps";
 import type {
   PartnerOfferPublic,
   PassportMe,
   PassportOverviewResponse,
-  PassportStamp,
   ProfileMe,
 } from "@yunicity/types";
 import type { PassportNavId } from "@yunicity/utils";
@@ -50,8 +50,11 @@ type PassportDesktopViewProps = {
   qrPayload: string | null;
   qrLoading: boolean;
   offers: PartnerOfferPublic[];
-  stamps: PassportStamp[];
-  stampsLoading: boolean;
+  /**
+   * PASSPORT-STAMPS-STATES-01 — chargé par la PAGE (une requête pour les deux copies du
+   * panneau) ; `ready` seul porte des tampons connus, éventuellement aucun.
+   */
+  stamps: PassportStampsState;
   /**
    * PASSPORT-HISTORY-REDEMPTIONS-01 — chargé par la PAGE, comme les tampons : cette vue
    * est démontée pendant le chargement des offres, un hook placé ici rechargerait.
@@ -96,7 +99,6 @@ export function PassportDesktopView({
   qrLoading,
   offers,
   stamps,
-  stampsLoading,
   redemptions,
   offersMessage,
   savedEventsCount = 0,
@@ -118,19 +120,21 @@ export function PassportDesktopView({
     [overview.summary.passport_tier, passportMe],
   );
 
+  // Tampons inconnus (chargement, erreur) : `null`, jamais zéro — l'étape reste neutre.
+  const stampsCount = stamps.status === "ready" ? stamps.items.length : null;
   const nextSteps = useMemo(
     () =>
       buildPassportDesktopNextSteps({
-        stampsCount: stamps.length,
+        stampsCount,
         savedEventsCount,
         redemptionsCount: passportMe?.stats.redemptions_count ?? 0,
       }),
-    [passportMe?.stats.redemptions_count, savedEventsCount, stamps.length],
+    [passportMe?.stats.redemptions_count, savedEventsCount, stampsCount],
   );
 
   const activityItems = useMemo(
-    () => (stampsLoading ? [] : buildPassportDesktopActivityItems(stamps, 3)),
-    [stamps, stampsLoading],
+    () => (stamps.status === "ready" ? buildPassportDesktopActivityItems(stamps.items, 3) : []),
+    [stamps.items, stamps.status],
   );
 
   const savedOffers = useMemo(() => {
@@ -317,6 +321,7 @@ export function PassportDesktopView({
             <div className="passport-medium-only">
               <PassportMediumDualPanel
                 savedOffers={savedOffers}
+                stamps={stamps}
                 activityItems={activityItems}
                 onOpenHistory={() => scrollTo("passport-desktop-history", "history")}
               />
@@ -353,6 +358,7 @@ export function PassportDesktopView({
             qrPayload={qrPayload}
             qrLoading={qrLoading}
             savedOffers={savedOffers}
+            stamps={stamps}
             activityItems={activityItems}
             onOpenHistory={() => scrollTo("passport-desktop-history", "history")}
             redemptions={redemptions}

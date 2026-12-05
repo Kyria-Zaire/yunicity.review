@@ -41,9 +41,10 @@ export function PassportPage() {
 
   const passportActive =
     !needsActivation && !isSessionExpired && !!overview && !!badges && !!challenges;
-  const { stamps, isLoading: stampsLoading } = usePassportStamps(passportActive);
-  // PASSPORT-HISTORY-REDEMPTIONS-01 : ici et non dans la vue, démontée pendant le
-  // chargement des offres (un seul chargement pour les deux montages du panneau).
+  // PASSPORT-STAMPS-STATES-01 / PASSPORT-HISTORY-REDEMPTIONS-01 : ici et non dans la vue,
+  // démontée pendant le chargement des offres (un seul chargement pour les deux montages
+  // de chaque panneau).
+  const stamps = usePassportStamps(passportActive);
   const redemptions = usePassportRedemptions(passportActive);
   const {
     offers,
@@ -165,7 +166,6 @@ export function PassportPage() {
               qrLoading={mobileExtras.isLoading}
               offers={offers}
               stamps={stamps}
-              stampsLoading={stampsLoading}
               redemptions={redemptions}
               offersMessage={offersMessage}
             />

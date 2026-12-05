@@ -8,6 +8,7 @@ import {
 } from "@/components/passport/passport-rail-panels";
 import { PassportRedemptionsPanel } from "@/components/passport/passport-redemptions-panel";
 import type { PassportRedemptionsState } from "@/hooks/use-passport-redemptions";
+import type { PassportStampsState } from "@/hooks/use-passport-stamps";
 import type { PartnerOfferPublic } from "@yunicity/types";
 import type { PassportDesktopActivityItem } from "@yunicity/utils";
 
@@ -17,6 +18,7 @@ type PassportDesktopRightRailProps = {
   qrPayload: string | null;
   qrLoading: boolean;
   savedOffers: PartnerOfferPublic[];
+  stamps: PassportStampsState;
   activityItems: PassportDesktopActivityItem[];
   onOpenHistory: () => void;
   redemptions: PassportRedemptionsState;
@@ -28,6 +30,7 @@ export function PassportDesktopRightRail({
   qrPayload,
   qrLoading,
   savedOffers,
+  stamps,
   activityItems,
   onOpenHistory,
   redemptions,
@@ -48,7 +51,7 @@ export function PassportDesktopRightRail({
           paliers il ne lui restait que son titre et un bouton redondant avec « Vos prochaines
           étapes ». Sa reconstruction relève de PASSPORT-PROGRESS-COPY-01. */}
       <PassportSavedPanel savedOffers={savedOffers} />
-      <PassportActivityPanel activityItems={activityItems} onOpenHistory={onOpenHistory} />
+      <PassportActivityPanel state={stamps} activityItems={activityItems} onOpenHistory={onOpenHistory} />
       <PassportRedemptionsPanel state={redemptions} />
       <PassportRulesPanel />
     </aside>

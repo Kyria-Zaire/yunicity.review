@@ -60,7 +60,9 @@ export function PassportDesktopNextSteps({ steps }: PassportDesktopNextStepsProp
 
       <div className="grid gap-3 md:grid-cols-3">
         {steps.map((step, index) => {
-          const statusLabel = step.done ? PASSPORT_DESKTOP_NEXT_STEP_DONE : PASSPORT_DESKTOP_NEXT_STEP_TODO;
+          // PASSPORT-STAMPS-STATES-01 : `done === null` = état inconnu → aucune pastille.
+          const statusLabel =
+            step.done === null ? null : step.done ? PASSPORT_DESKTOP_NEXT_STEP_DONE : PASSPORT_DESKTOP_NEXT_STEP_TODO;
           const badgeTone = TONE_STYLES[step.tone].badge;
 
           return (
@@ -77,7 +79,9 @@ export function PassportDesktopNextSteps({ steps }: PassportDesktopNextStepsProp
                 <p className="text-sm font-bold text-neutral-900">{step.title}</p>
                 <p className="mt-0.5 text-xs text-neutral-500">{step.category}</p>
                 <p className={`mt-2 inline-flex items-center gap-1 text-xs font-semibold ${badgeTone}`}>
-                  <span className="rounded-full bg-current/10 px-2 py-0.5">{statusLabel}</span>
+                  {statusLabel === null ? null : (
+                    <span className="rounded-full bg-current/10 px-2 py-0.5">{statusLabel}</span>
+                  )}
                   <ChevronRight className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" aria-hidden />
                 </p>
               </div>

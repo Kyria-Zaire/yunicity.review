@@ -5,6 +5,7 @@ import {
   PassportQrPanel,
   PassportSavedPanel,
 } from "@/components/passport/passport-rail-panels";
+import type { PassportStampsState } from "@/hooks/use-passport-stamps";
 import type { PartnerOfferPublic } from "@yunicity/types";
 import type { PassportDesktopActivityItem } from "@yunicity/utils";
 
@@ -14,6 +15,7 @@ type PassportMediumRightRailProps = {
   qrPayload: string | null;
   qrLoading: boolean;
   savedOffers: PartnerOfferPublic[];
+  stamps: PassportStampsState;
   activityItems: PassportDesktopActivityItem[];
   onOpenHistory: () => void;
 };
@@ -49,9 +51,10 @@ export function PassportMediumSummaryRow({
 
 export function PassportMediumDualPanel({
   savedOffers,
+  stamps,
   activityItems,
   onOpenHistory,
-}: Pick<PassportMediumRightRailProps, "savedOffers" | "activityItems" | "onOpenHistory">) {
+}: Pick<PassportMediumRightRailProps, "savedOffers" | "stamps" | "activityItems" | "onOpenHistory">) {
   return (
     <div
       className="passport-medium-dual-panel passport-medium-grid-2"
@@ -60,6 +63,7 @@ export function PassportMediumDualPanel({
     >
       <PassportSavedPanel savedOffers={savedOffers} variant="medium" />
       <PassportActivityPanel
+        state={stamps}
         activityItems={activityItems}
         onOpenHistory={onOpenHistory}
         variant="medium"
