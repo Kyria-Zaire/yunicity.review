@@ -1,5 +1,12 @@
 export type {
+  AccountDeletionRequest,
+  AccountDeletionResponse,
+  AccountDeletionStatus,
   ApiErrorBody,
+  CancelAccountDeletionRequest,
+  CancelAccountDeletionResponse,
+  ResendCancellationRequest,
+  ResendCancellationResponse,
   AuthResponse,
   AuthTokens,
   AuthUser,
@@ -9,9 +16,16 @@ export type {
   PermissionKey,
   RefreshResponse,
   RegisterRequest,
+  RegisterResult,
+  RegistrationPendingResponse,
+  RegistrationStatus,
+  ResendVerificationRequest,
+  ResendVerificationResponse,
   ResetPasswordRequest,
   ResetPasswordResponse,
   RoleKey,
+  VerifyEmailRequest,
+  VerifyEmailResponse,
 } from "./auth";
 
 export type {
@@ -31,11 +45,13 @@ export type {
 
 export type {
   ProfileCompleteRequest,
+  ProfileFollowState,
   ProfileMe,
   ProfilePublic,
   ProfileUpdateRequest,
   ProfileVisibility,
   UserProfile,
+  UsernameAvailability,
 } from "./profile";
 
 export type {
@@ -126,6 +142,8 @@ export type {
   AdminCockpitExecutive,
   AdminCockpitPartners,
   AdminCockpitPassport,
+  AdminCockpitAgendaHealth,
+  AdminCockpitAgendaHealthStatus,
   AdminCockpitSignals,
   AdminCockpitSummaryParams,
   AdminCockpitSummaryResponse,
@@ -347,6 +365,9 @@ export type {
   PassportStampClaimPassportSummary,
   PassportStampClaimResult,
   PassportStampListResponse,
+  PassportRedemptionHistoryItem,
+  PassportRedemptionHistoryParams,
+  PassportRedemptionHistoryResponse,
   PassportStampOrganization,
   PassportStampSource,
   PassportStats,
@@ -423,6 +444,7 @@ export type {
   LocalVideoContentType,
   LocalVideoErrorCode,
   LocalVideoFeedItem,
+  LocalVideoFeedReasonCode,
   LocalVideoLikeResponse,
   LocalVideoListParams,
   LocalVideoListResponse,
@@ -434,6 +456,7 @@ export type {
   LocalVideoStatusId,
   LocalVideoTypeId,
   LocalVideoUpload,
+  LocalVideoDurationPolicy,
   LocalVideoUploadInitPayload,
 } from "./local-video";
 
@@ -470,6 +493,7 @@ export type {
   FeedListResponse,
   FeedLocation,
   FeedEventMeta,
+  FeedMedia,
   FeedNeighborhoodSummary,
   FeedOfferMeta,
   FeedPost,
