@@ -2,9 +2,9 @@
 
 import { ProfileDesktopAbout } from "@/components/profile/desktop/profile-desktop-about";
 import { ProfileDesktopContributions } from "@/components/profile/desktop/profile-desktop-contributions";
-import { ProfileDesktopHeader } from "@/components/profile/desktop/profile-desktop-header";
 import type { ProfileDesktopPublicContext } from "@/components/profile/desktop/profile-desktop-public-screen";
 import { ProfileDesktopPublications } from "@/components/profile/desktop/profile-desktop-publications";
+import { ProfileMobilePublicHeader } from "@/components/profile/mobile/profile-mobile-public-header";
 import { ProfileMobilePublicOverview } from "@/components/profile/mobile/profile-mobile-public-overview";
 import {
   PROFILE_DESKTOP_TAB_SOON,
@@ -39,14 +39,9 @@ export function ProfileMobilePublicScreen({ ctx }: { ctx: ProfileDesktopPublicCo
     >
       <div className="mx-auto w-full max-w-lg px-3 pb-6 pt-0">
         <div className="space-y-4">
-          <ProfileDesktopHeader
-            profile={profile}
-            activeTab={tab}
-            onTabChange={setTab}
-            mode="visitor"
-            tabLayout="medium"
-            headerLayout="mobile"
-          />
+          {/* PROFILE-HEADER-MOBILE-01 : header propre au mobile ; medium et desktop gardent
+              `ProfileDesktopHeader`, inchangé. */}
+          <ProfileMobilePublicHeader profile={profile} activeTab={tab} onTabChange={setTab} />
 
           {tab === "overview" ? (
             <ProfileMobilePublicOverview
