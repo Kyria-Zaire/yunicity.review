@@ -38,16 +38,30 @@ export type PassportDesktopActivityItem = {
   tone: "blue" | "green" | "orange";
 };
 
+/** Compteur connu → étape faite ou à faire ; compteur inconnu (`null`) → étape neutre. */
+function doneFromCount(count: number | null): boolean | null {
+  return count === null ? null : count > 0;
+}
+
+/**
+ * Étapes « Vos prochaines étapes ». Chaque compteur vaut `null` quand la donnée est inconnue :
+ * l'étape est alors neutre (ni « À faire » ni « Validé »), jamais lue comme zéro.
+ */
 export function buildPassportDesktopNextSteps(input: {
   /** `null` tant que les tampons sont inconnus (chargement, erreur) : jamais lu comme zéro. */
   stampsCount: number | null;
-  savedEventsCount: number;
-  redemptionsCount: number;
+  /**
+   * Participations à une sortie locale. PASSPORT-NEXT-STEPS-TRUTH-01 : aucune source fiable
+   * aujourd'hui → `null`. Les événements ENREGISTRÉS ne prouvent pas une participation (EVT-02).
+   */
+  eventsJoinedCount: number | null;
+  /** Utilisations d'offre ; `null` = donnée inconnue (aucune réponse réussie). */
+  redemptionsCount: number | null;
 }): PassportDesktopNextStep[] {
   const doneById: Record<string, boolean | null> = {
-    discover_place: input.stampsCount === null ? null : input.stampsCount > 0,
-    join_event: input.savedEventsCount > 0,
-    use_offer: input.redemptionsCount > 0,
+    discover_place: doneFromCount(input.stampsCount),
+    join_event: doneFromCount(input.eventsJoinedCount),
+    use_offer: doneFromCount(input.redemptionsCount),
   };
 
   return PASSPORT_DESKTOP_NEXT_STEPS.map((step) => {

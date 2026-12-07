@@ -61,7 +61,6 @@ type PassportDesktopViewProps = {
    */
   redemptions: PassportRedemptionsState;
   offersMessage?: string | null;
-  savedEventsCount?: number;
 };
 
 /**
@@ -101,7 +100,6 @@ export function PassportDesktopView({
   stamps,
   redemptions,
   offersMessage,
-  savedEventsCount = 0,
 }: PassportDesktopViewProps) {
   const city = profile.city?.trim() || "Reims";
   const { partners } = usePassportDesktopExtras(true, city);
@@ -122,14 +120,26 @@ export function PassportDesktopView({
 
   // Tampons inconnus (chargement, erreur) : `null`, jamais zéro — l'étape reste neutre.
   const stampsCount = stamps.status === "ready" ? stamps.items.length : null;
+  /*
+   * PASSPORT-NEXT-STEPS-TRUTH-01 — « Utiliser un avantage Passport ».
+   * `passportMe.stats.redemptions_count` (ancienne route `GET /passport/me`) est le COMPTEUR
+   * HISTORIQUE du Passport ACTIF : +1 à chaque utilisation scannée, jamais décrémenté (une offre
+   * supprimée ne le fait pas baisser). Ce n'est PAS le nombre de lignes de « Avantages utilisés ».
+   * Il est lu via le cache de session de `tryGetPassportMe` : réinitialisé au changement
+   * d'utilisateur, mais potentiellement PÉRIMÉ après une nouvelle utilisation tant que la page
+   * n'est pas rechargée. Sans réponse réussie (attente, erreur, réponse `null`) : inconnu → neutre.
+   */
+  const redemptionsCount = passportMe ? passportMe.stats.redemptions_count : null;
   const nextSteps = useMemo(
     () =>
       buildPassportDesktopNextSteps({
         stampsCount,
-        savedEventsCount,
-        redemptionsCount: passportMe?.stats.redemptions_count ?? 0,
+        // « Participer à une sortie locale » : aucune donnée fiable de participation → neutre.
+        // Les événements enregistrés ne sont ni chargés ni assimilés (EVT-02 hors lot).
+        eventsJoinedCount: null,
+        redemptionsCount,
       }),
-    [passportMe?.stats.redemptions_count, savedEventsCount, stampsCount],
+    [redemptionsCount, stampsCount],
   );
 
   const activityItems = useMemo(
