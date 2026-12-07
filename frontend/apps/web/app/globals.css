@@ -4499,6 +4499,29 @@ body {
   }
 }
 
+/*
+ * PASSPORT-NEXT-STEPS-1024-01 — « Vos prochaines étapes » : le nombre de colonnes dépend de la
+ * largeur de la SECTION, pas de la fenêtre. Entre 1 024 et ~1 270 px, les deux rails ramènent la
+ * section à ~474 px : trois colonnes y laissaient ~20 px de texte par carte (mots débordants,
+ * recouverts par la carte voisine). Conteneur NOMMÉ, borné à cette section : aucune autre grille
+ * n'est concernée. Seuil 45rem inclus : trois colonnes ; en dessous, une seule. Aucune ellipse.
+ */
+.passport-next-steps {
+  container: passport-next-steps / inline-size;
+}
+
+.passport-next-steps-grid {
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container passport-next-steps (min-width: 45rem) {
+  .passport-next-steps-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 /* ——— Passport Desktop shell (≥1024px, aligné Sortir / Vidéos) ——— */
 .passport-shell {
   display: contents;

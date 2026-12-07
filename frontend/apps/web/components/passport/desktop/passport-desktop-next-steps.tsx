@@ -53,12 +53,14 @@ function StepIcon({ tone }: { tone: PassportDesktopNextStep["tone"] }) {
 
 export function PassportDesktopNextSteps({ steps }: PassportDesktopNextStepsProps) {
   return (
-    <section className="space-y-4" aria-labelledby="passport-desktop-next-steps-title">
+    // PASSPORT-NEXT-STEPS-1024-01 : colonnes selon la largeur de CETTE section (requête de
+    // conteneur, `globals.css`), plus selon la fenêtre — les rails desktop la réduisent à 474 px.
+    <section className="passport-next-steps space-y-4" aria-labelledby="passport-desktop-next-steps-title">
       <h2 id="passport-desktop-next-steps-title" className="text-lg font-bold text-neutral-900">
         {PASSPORT_DESKTOP_NEXT_STEPS_TITLE}
       </h2>
 
-      <div className="grid gap-3 md:grid-cols-3">
+      <div className="passport-next-steps-grid">
         {steps.map((step, index) => {
           // PASSPORT-STAMPS-STATES-01 : `done === null` = état inconnu → aucune pastille.
           const statusLabel =
