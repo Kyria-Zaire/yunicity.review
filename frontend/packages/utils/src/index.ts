@@ -1922,6 +1922,13 @@ export {
 } from "./passport-api";
 export { PassportMeApi, createPassportMeApi } from "./passport-me-api";
 export {
+  PASSPORT_IDENTITY_MISMATCH_MESSAGE,
+  PASSPORT_QR_UNVERIFIED_MESSAGE,
+  isPassportOwnedBy,
+  isProfileOwnedBy,
+  isQrOfPassport,
+} from "./passport-identity";
+export {
   PASSPORT_SESSION_EXPIRED_MESSAGE,
   challengeClaimButtonLabel,
   formatChallengeProgressPercent,

@@ -125,9 +125,10 @@ export function PassportDesktopView({
    * `passportMe.stats.redemptions_count` (ancienne route `GET /passport/me`) est le COMPTEUR
    * HISTORIQUE du Passport ACTIF : +1 à chaque utilisation scannée, jamais décrémenté (une offre
    * supprimée ne le fait pas baisser). Ce n'est PAS le nombre de lignes de « Avantages utilisés ».
-   * Il est lu via le cache de session de `tryGetPassportMe` : réinitialisé au changement
-   * d'utilisateur, mais potentiellement PÉRIMÉ après une nouvelle utilisation tant que la page
-   * n'est pas rechargée. Sans réponse réussie (attente, erreur, réponse `null`) : inconnu → neutre.
+   * Il est lu via le cache de session de `tryGetPassportMe` : propre à chaque session (une
+   * réponse d'une session close ne l'écrit pas — PASSPORT-SESSION-ISOLATION-01), mais
+   * potentiellement PÉRIMÉ après une nouvelle utilisation tant que la page n'est pas rechargée.
+   * Sans réponse réussie (attente, erreur, réponse `null`) : inconnu → neutre.
    */
   const redemptionsCount = passportMe ? passportMe.stats.redemptions_count : null;
   const nextSteps = useMemo(

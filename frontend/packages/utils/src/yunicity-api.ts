@@ -475,8 +475,9 @@ export class YunicityApi {
     return this.passport.getPassportMe();
   }
 
-  tryGetPassportMe(): Promise<PassportMe | null> {
-    return this.passport.tryGetPassportMe();
+  /** `expectedUserId` : voir `PassportApi.tryGetPassportMe` (facultatif, rétrocompatible). */
+  tryGetPassportMe(expectedUserId?: string | null): Promise<PassportMe | null> {
+    return this.passport.tryGetPassportMe(expectedUserId);
   }
 
   /** Évite tout appel réseau si le profil indique qu'aucun passport n'est actif. */
