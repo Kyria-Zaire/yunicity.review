@@ -361,12 +361,24 @@ export class YunicityApi {
     return this.culturalPlaces.listMapPlaces(params);
   }
 
+  /** Voie publique explicite (visiteur confirmé) — AUTH-REFRESH-ACCOUNT-SWITCH-01. */
+  listMapCulturalPlacesPublic(
+    params: MapCulturalPlacesListParams,
+  ): Promise<MapCulturalPlaceListResponse> {
+    return this.culturalPlaces.listMapPlacesPublic(params);
+  }
+
   getCulturalPlace(slug: string, city: string): Promise<CulturalPlaceDetail> {
     return this.culturalPlaces.getPlace(slug, city);
   }
 
   listMapEvents(params: MapEventsListParams): Promise<MapEventListResponse> {
     return this.map.listEvents(params);
+  }
+
+  /** Voie publique explicite (visiteur confirmé) — AUTH-REFRESH-ACCOUNT-SWITCH-01. */
+  listMapEventsPublic(params: MapEventsListParams): Promise<MapEventListResponse> {
+    return this.map.listEventsPublic(params);
   }
 
   getTransitNearby(params: TransitNearbyParams): Promise<TransitNearbyResponse> {

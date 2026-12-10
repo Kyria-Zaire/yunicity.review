@@ -16,9 +16,21 @@ export function buildMapEventsQuery(params: MapEventsListParams): string {
   return `?${search.toString()}`;
 }
 
+function mapEventsSegment(params: MapEventsListParams): string {
+  return `/map/events${buildMapEventsQuery(params)}`;
+}
+
 export class MapEventsApi extends ApiClientBase {
   listEvents(params: MapEventsListParams): Promise<MapEventListResponse> {
-    return this.getJson<MapEventListResponse>(`/map/events${buildMapEventsQuery(params)}`);
+    return this.getJson<MapEventListResponse>(mapEventsSegment(params));
+  }
+
+  /**
+   * AUTH-REFRESH-ACCOUNT-SWITCH-01 — `GET /map/events` (authentification OPTIONNELLE) en voie
+   * publique explicite, pour un visiteur CONFIRMÉ par le fournisseur seulement.
+   */
+  listEventsPublic(params: MapEventsListParams): Promise<MapEventListResponse> {
+    return this.getPublicJson<MapEventListResponse>(mapEventsSegment(params));
   }
 }
 

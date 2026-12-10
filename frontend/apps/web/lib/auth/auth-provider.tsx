@@ -3,12 +3,16 @@
 import type { AuthUser, LoginRequest, RegisterRequest } from "@yunicity/types";
 import {
   MemoryTokenStorage,
+  attachPageCacheGuard,
   clearAuthorizedMediaSession,
   createAuthClient,
   createYunicityApi,
   getWebApiBaseUrl,
   humanizeAuthFailure,
+  isLogoutUnconfirmedError,
   isRegistrationPending,
+  isServerRefreshRefusal,
+  isSessionSupersededError,
   rememberPendingVerificationEmail,
   syncPassportSessionUser,
   type YunicityApi,
@@ -24,6 +28,21 @@ import {
   type ReactNode,
 } from "react";
 
+import { SessionGuardLayer } from "@/components/auth/session-guard-layer";
+
+import { reloadPage } from "./reload-page";
+import { useAccountSwitchGuard } from "./use-account-switch-guard";
+
+/** Avant un rechargement pour changement de compte : rien de l'ancien compte ne survit. */
+function purgeSessionCachesBeforeReload(): void {
+  try {
+    clearAuthorizedMediaSession();
+  } catch {
+    /* ne jamais bloquer le rechargement */
+  }
+  syncPassportSessionUser(null);
+}
+
 /**
  * Issue d'une inscription (AUTH-01).
  *
@@ -36,9 +55,19 @@ export type RegisterOutcome =
   | { status: "verification_required" }
   | { status: "failed" };
 
+/**
+ * État de session établi par le fournisseur (AUTH-REFRESH-ACCOUNT-SWITCH-01) :
+ * - `pending` : démarrage en cours ;
+ * - `authenticated` : session confirmée (compte vérifié) ;
+ * - `anonymous` : absence de session CONFIRMÉE (refus explicite du serveur, déconnexion) ;
+ * - `unknown` : démarrage en erreur (réseau, 5xx, vérification impossible) — jamais un visiteur.
+ */
+export type SessionStatus = "pending" | "authenticated" | "anonymous" | "unknown";
+
 interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
+  sessionStatus: SessionStatus;
   isAuthenticated: boolean;
   error: string | null;
   yunicityApi: YunicityApi;
@@ -54,11 +83,14 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("pending");
   const [error, setError] = useState<string | null>(null);
 
   const storage = useMemo(() => new MemoryTokenStorage(), []);
 
   const apiBaseUrl = getWebApiBaseUrl();
+  const accountSwitch = useAccountSwitchGuard(purgeSessionCachesBeforeReload);
+  const { onAccountChanged, onSessionUnverified } = accountSwitch.callbacks;
 
   const client = useMemo(
     () =>
@@ -66,7 +98,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         apiBaseUrl,
         platform: "web",
         storage,
-        onSessionCleared: () => {
+        // AUTH-REFRESH-ACCOUNT-SWITCH-01 : activation explicite (P-2).
+        accountSwitchProtection: true,
+        onAccountChanged,
+        onSessionUnverified,
+        onSessionCleared: (reason) => {
           // Point central : logout, 401 final, refresh refusé, session révoquée.
           try {
             clearAuthorizedMediaSession();
@@ -75,9 +111,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           syncPassportSessionUser(null);
           setUser(null);
+          // Seules une déconnexion explicite et une absence CONFIRMÉE par le serveur font de
+          // l'utilisateur un visiteur. Une perte LOCALE (refresh en erreur réseau…) — ou toute cause
+          // non reconnue — laisse l'identité indéterminée : jamais de bascule publique automatique.
+          setSessionStatus(reason === "explicit" || reason === "refused" ? "anonymous" : "unknown");
         },
       }),
-    [apiBaseUrl, storage],
+    [apiBaseUrl, storage, onAccountChanged, onSessionUnverified],
   );
 
   const yunicityApi = useMemo(
@@ -88,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const refreshUser = useCallback(async () => {
     const me = await client.me();
     setUser(me);
+    setSessionStatus("authenticated");
   }, [client]);
 
   useEffect(() => {
@@ -98,10 +139,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const me = await client.me();
         if (!cancelled) {
           setUser(me);
+          setSessionStatus("authenticated");
         }
-      } catch {
-        if (!cancelled) {
+      } catch (error) {
+        // Démarrage rendu caduc par une connexion explicite : ne pas effacer la nouvelle session.
+        if (!cancelled && !isSessionSupersededError(error)) {
           setUser(null);
+          // Seul un refus explicite du serveur confirme l'absence de session ; toute autre erreur
+          // laisse l'identité indéterminée (jamais « visiteur » par défaut).
+          setSessionStatus(isServerRefreshRefusal(error) ? "anonymous" : "unknown");
         }
       } finally {
         if (!cancelled) {
@@ -116,30 +162,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [client]);
 
   /**
-   * Restauration depuis le cache arrière/avant (bfcache) : le JS reprend avec un
-   * access token en mémoire parfois expiré. On force un refresh cookie avant que
-   * les hooks métier (profil, chrome citoyen) ne partent en 401.
+   * Cache arrière / avant (D-B6) : au `pagehide` persisté, masquage des zones sensibles et
+   * suspension du client AVANT la mise en cache ; au `pageshow` persisté, refresh + vérification
+   * du compte, démasquage seulement si c'est le même. Changement de compte → rechargement gardé ;
+   * vérification impossible → état sûr ; refresh refusé → rechargement (page déconnectée propre).
    */
-  useEffect(() => {
-    async function recoverSessionFromBFCache() {
-      try {
-        await client.refreshAccessToken();
-        const me = await client.me();
-        setUser(me);
-      } catch {
-        setUser(null);
-      }
-    }
-
-    function onPageShow(event: PageTransitionEvent) {
-      if (event.persisted) {
-        void recoverSessionFromBFCache();
-      }
-    }
-
-    window.addEventListener("pageshow", onPageShow);
-    return () => window.removeEventListener("pageshow", onPageShow);
-  }, [client]);
+  useEffect(
+    () =>
+      attachPageCacheGuard({
+        target: window,
+        root: document.documentElement,
+        client,
+        onVerified: async () => {
+          setUser(await client.me());
+          setSessionStatus("authenticated");
+        },
+        // E2 : aucune session avant la suspension ET refus explicite du serveur.
+        onNoSession: () => {
+          setUser(null);
+          setSessionStatus("anonymous");
+        },
+        // Masque maintenu : session vérifiée → rechargement ; sinon (réseau, réponse
+        // invalide, 5xx) → état sûr « Session à vérifier ».
+        onRestoreFailed: () => {
+          if (client.hasVerifiedSession()) {
+            reloadPage();
+            return;
+          }
+          onSessionUnverified();
+        },
+      }),
+    [client, onSessionUnverified],
+  );
 
   useEffect(() => {
     syncPassportSessionUser(user?.id ?? null);
@@ -176,6 +230,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           /* ignore */
         }
         setUser(response.user);
+        setSessionStatus("authenticated");
         return true;
       } catch (err) {
         setError(humanizeAuthFailure(err, "Connexion impossible."));
@@ -203,6 +258,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           /* ignore */
         }
         setUser(response.user);
+        setSessionStatus("authenticated");
         return { status: "authenticated" };
       } catch (err) {
         setError(humanizeAuthFailure(err, "Inscription impossible."));
@@ -220,13 +276,30 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       /* ne jamais bloquer la déconnexion */
     }
-    await client.logout();
+    try {
+      await client.logout();
+    } catch (error) {
+      // Connexion survenue pendant `/logout` : la nouvelle session reste intacte.
+      if (isSessionSupersededError(error)) {
+        return;
+      }
+      // Déconnecté localement, état serveur non confirmé : on le dit, sans rien affirmer de plus.
+      if (isLogoutUnconfirmedError(error)) {
+        setUser(null);
+        setSessionStatus("anonymous");
+        setError(error.message);
+        return;
+      }
+      throw error;
+    }
     setUser(null);
+    setSessionStatus("anonymous");
   }, [client]);
 
   const value: AuthContextValue = {
     user,
     isLoading,
+    sessionStatus,
     isAuthenticated: user !== null,
     error,
     yunicityApi,
@@ -237,7 +310,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearError: () => setError(null),
   };
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      <SessionGuardLayer
+        blocked={accountSwitch.blocked}
+        noticeVisible={accountSwitch.noticeVisible}
+        onDismissNotice={accountSwitch.dismissNotice}
+      />
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth(): AuthContextValue {

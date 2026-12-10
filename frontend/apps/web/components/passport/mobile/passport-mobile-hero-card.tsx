@@ -71,7 +71,10 @@ export function PassportMobileHeroCard({
   const isActive = overview.passport.status === "active";
 
   return (
-    <section className="overflow-hidden rounded-3xl bg-yunicity-premium p-4 text-yunicity-premium-fg shadow-lg">
+    <section
+      className="overflow-hidden rounded-3xl bg-yunicity-premium p-4 text-yunicity-premium-fg shadow-lg"
+      data-session-sensitive=""
+    >
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-start gap-3">

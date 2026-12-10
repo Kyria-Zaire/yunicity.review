@@ -6372,3 +6372,12 @@ html.local-video-cinema-open body {
     background-color: theme("colors.neutral.50");
   }
 }
+
+/* AUTH-REFRESH-ACCOUNT-SWITCH-01 (D-B6, P-1 web) — masquage synchrone des zones sensibles,
+ * posé par `maskSession` au `pagehide` persisté (avant la mise en bfcache) et à l'état sûr ;
+ * levé seulement après vérification « même compte ». Descendants inclus avec `!important` :
+ * un `visibility: visible` local ne peut pas les réafficher. Emplacement conservé. */
+html[data-session-masked] [data-session-sensitive],
+html[data-session-masked] [data-session-sensitive] * {
+  visibility: hidden !important;
+}

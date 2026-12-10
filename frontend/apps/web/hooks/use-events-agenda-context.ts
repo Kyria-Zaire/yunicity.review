@@ -11,7 +11,7 @@ import { filterAgendaUpcomingEvents } from "@yunicity/utils";
 import { useCallback, useEffect, useState } from "react";
 
 import { useYunicityApi } from "@/hooks/use-yunicity-api";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useLatestLoad, useSessionAudience } from "@/lib/auth/session-policy";
 
 export type EventsAgendaContextState = {
   city: string;
@@ -30,9 +30,16 @@ export type EventsAgendaContextState = {
 
 const DEFAULT_CITY = "Reims";
 
+/**
+ * AUTH-REFRESH-ACCOUNT-SWITCH-01 — le chargement attend la fin du démarrage du fournisseur :
+ * session confirmée → appels authentifiés (personnalisés) ; absence de session confirmée → voie
+ * publique explicite pour les routes optionnelles (`/events`, `/tribes`) ; identité indéterminée →
+ * erreur explicite. Une réponse d'un chargement dépassé (changement de compte, démontage) est ignorée.
+ */
 export function useEventsAgendaContext(city: string): EventsAgendaContextState {
   const api = useYunicityApi();
-  const { user } = useAuth();
+  const { audience, user } = useSessionAudience();
+  const beginLoad = useLatestLoad();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [events, setEvents] = useState<LocalEvent[]>([]);
@@ -45,32 +52,56 @@ export function useEventsAgendaContext(city: string): EventsAgendaContextState {
   const [passportStampsCount, setPassportStampsCount] = useState(0);
 
   const load = useCallback(async () => {
+    const isCurrent = beginLoad();
     const activeCity = city.trim() || user?.city?.trim() || DEFAULT_CITY;
-    setLoading(true);
     setError(false);
+    setLoading(true);
+
+    // Démarrage en cours : aucun appel ; le chargement reprendra quand l'état sera établi.
+    if (audience === "wait" || (audience === "personalized" && user === null)) {
+      return;
+    }
+    // Identité indéterminée : jamais traitée comme un visiteur, jamais un faux état vide.
+    if (audience === "undetermined") {
+      setEvents([]);
+      setSavedEvents([]);
+      setTribes([]);
+      setError(true);
+      setLoading(false);
+      return;
+    }
+    const visitor = audience === "public";
+    const signedIn = audience === "personalized" && user !== null;
 
     try {
       const requests: Promise<unknown>[] = [
-        api.events.listEvents({ city: activeCity }),
+        visitor
+          ? api.events.listEventsPublic({ city: activeCity })
+          : api.events.listEvents({ city: activeCity }),
         api.neighborhoods.listNeighborhoods({ city: activeCity, page_size: 12 }),
         api.listCulturalPlaces({ city: activeCity, featured: true, limit: 24 }),
-        api.tribes.listTribes({ city: activeCity, page_size: 6 }),
+        visitor
+          ? api.tribes.listTribesPublic({ city: activeCity, page_size: 6 })
+          : api.tribes.listTribes({ city: activeCity, page_size: 6 }),
         api.fetchPublicPartnerOffers({ city: activeCity, limit: 8 }),
       ];
 
-      if (user) {
+      if (signedIn) {
         requests.push(api.events.listSavedEvents());
         requests.push(api.profile.getProfileMe());
       }
 
       const results = await Promise.allSettled(requests);
+      if (!isCurrent()) {
+        return;
+      }
       const eventsRes = results[0];
       const hoodsRes = results[1];
       const cultureRes = results[2];
       const tribesRes = results[3];
       const offersRes = results[4];
-      const savedRes = user ? results[5] : undefined;
-      const profileRes = user ? results[6] : undefined;
+      const savedRes = signedIn ? results[5] : undefined;
+      const profileRes = signedIn ? results[6] : undefined;
 
       if (eventsRes?.status === "fulfilled") {
         const value = eventsRes.value as Awaited<ReturnType<typeof api.events.listEvents>>;
@@ -121,15 +152,20 @@ export function useEventsAgendaContext(city: string): EventsAgendaContextState {
         const value = profileRes.value as Awaited<ReturnType<typeof api.profile.getProfileMe>>;
         setInterests(value.interests ?? []);
         const passport = await api.getPassportMeIfActive(value);
+        if (!isCurrent()) {
+          return;
+        }
         setPassportStampsCount(passport?.stats.stamps_count ?? 0);
       } else {
         setInterests([]);
         setPassportStampsCount(0);
       }
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+      }
     }
-  }, [api, city, user]);
+  }, [api, audience, beginLoad, city, user]);
 
   useEffect(() => {
     void load();

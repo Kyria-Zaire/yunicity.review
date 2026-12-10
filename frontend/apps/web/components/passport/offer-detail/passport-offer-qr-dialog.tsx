@@ -29,6 +29,7 @@ export function PassportOfferQrDialog({
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-neutral-950/50 p-6"
+      data-session-sensitive=""
       role="dialog"
       aria-modal="true"
       aria-labelledby="passport-offer-qr-title"

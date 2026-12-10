@@ -43,6 +43,8 @@ function VerifyEmailScreenInner() {
         apiBaseUrl: getWebApiBaseUrl(),
         platform: "web",
         storage: new MemoryTokenStorage(),
+        // Routes publiques seulement (skipAuth) ; activation explicite exigée (P-2, T17).
+        accountSwitchProtection: true,
       }),
     [],
   );

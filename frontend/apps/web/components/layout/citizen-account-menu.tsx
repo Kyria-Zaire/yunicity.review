@@ -118,6 +118,7 @@ export function CitizenAccountMenu({ variant = "sidebar" }: CitizenAccountMenuPr
     open && menuPosition ? (
       <div
         ref={menuRef}
+        data-session-sensitive=""
         id={menuId}
         role="menu"
         aria-label="Compte"
@@ -193,6 +194,7 @@ export function CitizenAccountMenu({ variant = "sidebar" }: CitizenAccountMenuPr
     <>
       <div
         ref={containerRef}
+        data-session-sensitive=""
         className={
           isBottomNav
             ? "relative flex w-full justify-center"

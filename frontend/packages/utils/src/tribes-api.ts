@@ -25,24 +25,39 @@ function tribeCityQuery(city: string): string {
   return new URLSearchParams({ city }).toString();
 }
 
+type TribesListParams = {
+  city: string;
+  featured_only?: boolean;
+  page?: number;
+  page_size?: number;
+};
+
+function tribesListSegment(params: TribesListParams): string {
+  const search = new URLSearchParams({ city: params.city });
+  if (params.featured_only) {
+    search.set("featured_only", "true");
+  }
+  if (params.page) {
+    search.set("page", String(params.page));
+  }
+  if (params.page_size) {
+    search.set("page_size", String(params.page_size));
+  }
+  return `/tribes?${search.toString()}`;
+}
+
 export class TribesApi extends ApiClientBase {
-  listTribes(params: {
-    city: string;
-    featured_only?: boolean;
-    page?: number;
-    page_size?: number;
-  }): Promise<TribeListResponse> {
-    const search = new URLSearchParams({ city: params.city });
-    if (params.featured_only) {
-      search.set("featured_only", "true");
-    }
-    if (params.page) {
-      search.set("page", String(params.page));
-    }
-    if (params.page_size) {
-      search.set("page_size", String(params.page_size));
-    }
-    return this.getJson<TribeListResponse>(`/tribes?${search.toString()}`);
+  listTribes(params: TribesListParams): Promise<TribeListResponse> {
+    return this.getJson<TribeListResponse>(tribesListSegment(params));
+  }
+
+  /**
+   * AUTH-REFRESH-ACCOUNT-SWITCH-01 — `GET /tribes` (authentification OPTIONNELLE) en voie publique
+   * explicite : à n'appeler QUE lorsque le fournisseur a confirmé l'absence de session (refus du
+   * serveur). Aucun jeton ni cookie, aucun cache ; jamais un repli après un échec.
+   */
+  listTribesPublic(params: TribesListParams): Promise<TribeListResponse> {
+    return this.getPublicJson<TribeListResponse>(tribesListSegment(params));
   }
 
   createTribe(payload: TribeUserCreatePayload): Promise<Tribe> {

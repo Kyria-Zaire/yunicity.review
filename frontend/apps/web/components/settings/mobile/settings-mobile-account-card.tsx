@@ -23,7 +23,10 @@ export function SettingsMobileAccountCard({
   const username = settingsDesktopUsername(profile);
 
   return (
-    <section className="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm">
+    <section
+      className="rounded-2xl border border-neutral-200/90 bg-white p-4 shadow-sm"
+      data-session-sensitive=""
+    >
       <div className="flex items-center gap-3">
         <ProfileAvatar name={displayName} src={profile.avatar_url} size="md" />
         <div className="min-w-0 flex-1">

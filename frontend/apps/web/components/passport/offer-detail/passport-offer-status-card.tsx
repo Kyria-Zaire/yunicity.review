@@ -40,6 +40,7 @@ export function PassportOfferStatusCard({
         className="passport-offer-status feed-desktop-surface"
         aria-label={PASSPORT_OFFER_DETAIL_YOUR_PASSPORT}
         data-passport-offer-status=""
+        data-session-sensitive=""
         data-passport-offer-desktop-sidebar=""
       >
         <div className="passport-offer-status-progress">

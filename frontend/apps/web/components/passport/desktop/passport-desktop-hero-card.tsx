@@ -64,6 +64,7 @@ export function PassportDesktopHeroCard({
       id="passport-desktop-overview"
       className="relative scroll-mt-28 overflow-hidden rounded-[1.35rem] bg-yunicity-premium text-yunicity-premium-fg shadow-[0_18px_40px_rgba(11,21,51,0.28)]"
       data-passport-desktop-hero=""
+      data-session-sensitive=""
     >
       <div
         className="pointer-events-none absolute inset-y-0 right-0 w-[46%] bg-cover bg-center opacity-15"

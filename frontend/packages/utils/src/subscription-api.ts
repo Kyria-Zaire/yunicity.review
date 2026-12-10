@@ -11,11 +11,11 @@ import { ApiClientBase } from "./api-client";
 
 export class SubscriptionsApi extends ApiClientBase {
   listPlans(): Promise<SubscriptionPlansResponse> {
-    return this.getJson<SubscriptionPlansResponse>("/subscriptions/plans");
+    return this.getPublicJson<SubscriptionPlansResponse>("/subscriptions/plans");
   }
 
   getCommunityStats(): Promise<SubscriptionCommunityStats> {
-    return this.getJson<SubscriptionCommunityStats>("/subscriptions/community-stats");
+    return this.getPublicJson<SubscriptionCommunityStats>("/subscriptions/community-stats");
   }
 
   getMySubscription(): Promise<SubscriptionMe> {

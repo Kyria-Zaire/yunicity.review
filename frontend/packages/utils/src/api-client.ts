@@ -18,6 +18,16 @@ export class ApiClientBase {
     return this.readJson<T>(response);
   }
 
+  /**
+   * AUTH-REFRESH-ACCOUNT-SWITCH-01 (E1) — GET explicitement public : réservé aux routes dont le
+   * contrat serveur confirme l'absence d'authentification ET de personnalisation (inventaire
+   * `INVENTAIRE-E1-skipAuth.md`). Jamais pour une route à authentification optionnelle.
+   */
+  protected async getPublicJson<T>(segment: string): Promise<T> {
+    const response = await this.client.fetchPublic(this.apiPath(segment), { method: "GET" });
+    return this.readJson<T>(response);
+  }
+
   protected async postJson<T>(
     segment: string,
     body: unknown,

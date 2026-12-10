@@ -181,7 +181,10 @@ export function PartnerPassportQrPanel() {
           {error ? <p className="text-sm text-red-600">{error}</p> : null}
 
           {qrResult ? (
-            <div className="space-y-4 rounded-xl border border-neutral-100 bg-neutral-50/80 p-4">
+            <div
+              className="space-y-4 rounded-xl border border-neutral-100 bg-neutral-50/80 p-4"
+              data-session-sensitive=""
+            >
               <p className="text-xs text-neutral-500">
                 Expire le {formatExpiry(qrResult.expires_at)} (24 h)
               </p>

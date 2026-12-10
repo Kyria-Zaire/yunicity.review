@@ -97,7 +97,9 @@ describe("event-map-screen — une instance Google Maps par palier", () => {
 
 describe("resize — aucun refetch (T5 chargement unique préservé)", () => {
   it("charge les événements par ville, jamais par bbox ni par palier", () => {
-    expect(code(mapEvents)).toMatch(/useCallback\(async \(\) => \{[\s\S]*?\}, \[api, city\]\)/);
+    // AUTH-REFRESH-ACCOUNT-SWITCH-01 : rechargement voulu au changement de SESSION (audience,
+    // compte) ; toujours aucun rechargement lié au palier ni au bbox (assertion suivante).
+    expect(code(mapEvents)).toMatch(/useCallback\(async \(\) => \{[\s\S]*?\}, \[api, audience, city, user\]\)/);
     expect(code(mapEvents)).not.toMatch(/bbox|viewportTier|isDesktop/);
   });
 

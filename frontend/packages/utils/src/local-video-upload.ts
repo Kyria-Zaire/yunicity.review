@@ -68,7 +68,12 @@ export async function uploadLocalVideoBinaryDev(
   // `client.fetch` porterait l'authentification mais pas la progression. On
   // reprend donc le jeton du client plutot que de dupliquer sa logique, et on
   // rejoue UNE fois apres rafraichissement sur 401 — comme lui.
-  const envoyer = async (token: string | null) =>
+  // AUTH-REFRESH-ACCOUNT-SWITCH-01 : les deux envois passent par le point d'envoi controle du
+  // client (generation, verrou, fermeture, suspension, refresh en cours, publication du jeton),
+  // lie a la session de DEPART. `envoyer` ouvre le XHR de facon synchrone, dans la continuation
+  // du controle reussi : aucune attente entre les deux. Un seul rejeu apres 401.
+  const session = client.bindSession();
+  const envoyer = (token: string | null) =>
     uploadBinaryWithProgress({
       url,
       method: "PUT",
@@ -78,9 +83,9 @@ export async function uploadLocalVideoBinaryDev(
       signal: options.signal,
     });
 
-  let result = await envoyer(await client.getAccessToken());
+  let result = await session.send(envoyer);
   if (result.status === 401) {
-    result = await envoyer(await client.refreshAccessToken());
+    result = await session.replay(envoyer);
   }
 
   if (!result.ok) {

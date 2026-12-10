@@ -28,19 +28,19 @@ export class NeighborhoodsApi extends ApiClientBase {
     if (params.page_size) {
       search.set("page_size", String(params.page_size));
     }
-    return this.getJson<NeighborhoodListResponse>(`/neighborhoods?${search.toString()}`);
+    return this.getPublicJson<NeighborhoodListResponse>(`/neighborhoods?${search.toString()}`);
   }
 
   getNeighborhood(slug: string, city: string): Promise<NeighborhoodDetail> {
     const qs = new URLSearchParams({ city });
-    return this.getJson<NeighborhoodDetail>(
+    return this.getPublicJson<NeighborhoodDetail>(
       `/neighborhoods/${encodeURIComponent(slug)}?${qs.toString()}`,
     );
   }
 
   getNeighborhoodContext(slug: string, city: string): Promise<NeighborhoodContextResponse> {
     const qs = new URLSearchParams({ city });
-    return this.getJson<NeighborhoodContextResponse>(
+    return this.getPublicJson<NeighborhoodContextResponse>(
       `/neighborhoods/${encodeURIComponent(slug)}/context?${qs.toString()}`,
     );
   }
