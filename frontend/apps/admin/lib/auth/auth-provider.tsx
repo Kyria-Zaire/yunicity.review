@@ -64,6 +64,11 @@ interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  /**
+   * AUTH-REFRESH-TIMEOUT-01 (D7) — écran sûr affiché (client verrouillé : compte non confirmé ou
+   * changé). Aucune navigation automatique ne doit alors conclure « déconnecté ».
+   */
+  sessionBlocked: boolean;
   error: string | null;
   partnerLeadsApi: PartnerLeadsApi;
   partnerOffersAdminApi: PartnerOffersAdminApi;
@@ -98,6 +103,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const apiBaseUrl = getWebApiBaseUrl();
   const accountSwitch = useAccountSwitchGuard();
   const { onAccountChanged, onSessionUnverified } = accountSwitch.callbacks;
+  const { releaseAfterExplicitTransition } = accountSwitch;
 
   const client = useMemo(
     () =>
@@ -109,9 +115,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         accountSwitchProtection: true,
         onAccountChanged,
         onSessionUnverified,
-        onSessionCleared: () => setUser(null),
+        onSessionCleared: (reason) => {
+          setUser(null);
+          // D10 : seule une déconnexion explicite terminée lève le verrou du fournisseur — jamais
+          // le simple fait que `user` vaille null (session indéterminée).
+          if (reason === "explicit") {
+            releaseAfterExplicitTransition();
+          }
+        },
       }),
-    [storage, apiBaseUrl, onAccountChanged, onSessionUnverified],
+    [storage, apiBaseUrl, onAccountChanged, onSessionUnverified, releaseAfterExplicitTransition],
   );
 
   // Cache arrière / avant (D-B6, P-1) : tout le contenu masqué avant la mise en cache, démasqué
@@ -255,11 +268,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const response = await client.login(payload);
         setUser(response.user);
+        // D10 : nouveau compte établi dans le même lot de rendu, démasquage après commit.
+        releaseAfterExplicitTransition();
       } catch (err) {
         setError(humanizeAuthFailure(err, "Connexion impossible."));
       }
     },
-    [client],
+    [client, releaseAfterExplicitTransition],
   );
 
   const logout = useCallback(async () => {
@@ -289,6 +304,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       isLoading,
       isAuthenticated: user !== null,
+      sessionBlocked: accountSwitch.blocked,
       error,
       partnerLeadsApi,
       partnerOffersAdminApi,
@@ -337,6 +353,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       logout,
       clearError,
+      accountSwitch.blocked,
     ],
   );
 

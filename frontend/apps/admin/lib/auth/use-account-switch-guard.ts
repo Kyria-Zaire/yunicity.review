@@ -4,9 +4,10 @@ import {
   consumeAccountChangedNotice,
   decideAccountSwitchReload,
   maskSession,
+  unmaskSession,
   type AccountTransition,
 } from "@yunicity/utils";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react";
 
 import { reloadPage } from "./reload-page";
 
@@ -21,6 +22,12 @@ export interface AccountSwitchGuard {
   /** Message D-B3 affiché après le rechargement provoqué par un changement de compte. */
   noticeVisible: boolean;
   dismissNotice: () => void;
+  /**
+   * AUTH-REFRESH-TIMEOUT-01 (D10) — à appeler UNIQUEMENT sur une transition explicite du client
+   * (déconnexion terminée localement, connexion réussie), dans le même lot de mises à jour que les
+   * nouvelles données de session. Jamais sur un simple `user === null` (session indéterminée).
+   */
+  releaseAfterExplicitTransition: () => void;
 }
 
 /**
@@ -31,6 +38,7 @@ export interface AccountSwitchGuard {
 export function useAccountSwitchGuard(): AccountSwitchGuard {
   const [blocked, setBlocked] = useState(false);
   const [noticeVisible, setNoticeVisible] = useState(false);
+  const [unmaskPending, setUnmaskPending] = useState(false);
 
   const callbacks = useMemo(
     () => ({
@@ -58,5 +66,23 @@ export function useAccountSwitchGuard(): AccountSwitchGuard {
 
   const dismissNotice = useCallback(() => setNoticeVisible(false), []);
 
-  return { callbacks, blocked, noticeVisible, dismissNotice };
+  /**
+   * D10 — le verrou est levé dans le MÊME rendu que les nouvelles données ; le masque n'est retiré
+   * qu'après leur application au DOM (effet de mise en page, avant l'affichage) : aucune image ne
+   * montre l'ancienne identité démasquée.
+   */
+  const releaseAfterExplicitTransition = useCallback(() => {
+    setBlocked(false);
+    setUnmaskPending(true);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!unmaskPending) {
+      return;
+    }
+    unmaskSession(document.documentElement);
+    setUnmaskPending(false);
+  }, [unmaskPending]);
+
+  return { callbacks, blocked, noticeVisible, dismissNotice, releaseAfterExplicitTransition };
 }

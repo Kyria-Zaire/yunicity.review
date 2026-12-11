@@ -19,6 +19,8 @@ export {
   LOGOUT_UNCONFIRMED,
   parseApiError,
   SESSION_SUPERSEDED,
+  type SessionUnverifiedCause,
+  type SessionUnverifiedReason,
 } from "./auth-errors";
 export type { AccountTransition } from "./account-switch-guard";
 export {
@@ -34,3 +36,4 @@ export {
 } from "./session-guard-browser";
 export { emptyAuthSession, type AuthSessionState } from "./auth-session";
 export { DEFAULT_MAX_REFRESH_ATTEMPTS, RefreshManager } from "./refresh-manager";
+export { REFRESH_TIMEOUT_MS } from "./refresh-request";

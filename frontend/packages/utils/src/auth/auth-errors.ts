@@ -72,8 +72,21 @@ export function isAuthError(error: unknown): error is AuthError {
  * l'onglet : le jeton n'a pas été publié et aucune requête n'est rejouée.
  */
 export const ACCOUNT_CHANGED = "ACCOUNT_CHANGED";
-/** La vérification du compte (`/auth/me`) n'a pas abouti : état sûr, client verrouillé. */
+/**
+ * Le compte de la session n'a pas pu être confirmé : état sûr, client verrouillé. Causes : refresh
+ * sans réponse dans l'échéance, réponse de refresh invalide, ou vérification `/auth/me` en échec.
+ */
 export const SESSION_UNVERIFIED = "SESSION_UNVERIFIED";
+
+/**
+ * AUTH-REFRESH-TIMEOUT-01 (D8) — cause structurée transmise à `onSessionUnverified`. Elle ne
+ * porte QUE la raison : jamais de jeton, de corps de réponse ni d'identifiant.
+ */
+export type SessionUnverifiedReason = "refresh-timeout" | "refresh-invalid-response" | "verification-failed";
+
+export interface SessionUnverifiedCause {
+  reason: SessionUnverifiedReason;
+}
 
 export type SessionGuardErrorCode = typeof ACCOUNT_CHANGED | typeof SESSION_UNVERIFIED;
 

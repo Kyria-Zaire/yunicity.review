@@ -64,11 +64,34 @@ export type RegisterOutcome =
  */
 export type SessionStatus = "pending" | "authenticated" | "anonymous" | "unknown";
 
+/**
+ * AUTH-REFRESH-TIMEOUT-01 (R13) — marque d'une session de ce fournisseur.
+ *
+ * Renouvelée à chaque session établie (démarrage réussi, connexion, inscription avec session) ou
+ * terminée (déconnexion, session effacée, absence confirmée au retour du cache) ; inchangée pendant
+ * `refreshUser` et la restauration bfcache du même compte. Deux sessions successives du même compte
+ * ont donc deux marques distinctes, même si aucun consommateur n'a vu `user === null` entre elles.
+ * Un `Symbol` est unique par construction : aucune collision avec une marque conservée par un cache
+ * de module qui survit au remontage du fournisseur.
+ */
+export type SessionMarker = symbol;
+
+function newSessionMarker(): SessionMarker {
+  return Symbol("yunicity-session");
+}
+
 interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
   sessionStatus: SessionStatus;
+  /** R13 — marque de la session courante (voir `SessionMarker`). */
+  sessionMarker: SessionMarker;
   isAuthenticated: boolean;
+  /**
+   * AUTH-REFRESH-TIMEOUT-01 (D9) — verrou « Session à vérifier » posé : l'écran sûr est affiché
+   * par ce fournisseur ; les routes protégées restent sur l'URL courante, sans redirection.
+   */
+  sessionBlocked: boolean;
   error: string | null;
   yunicityApi: YunicityApi;
   login: (payload: LoginRequest) => Promise<boolean>;
@@ -84,6 +107,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>("pending");
+  const [sessionMarker, setSessionMarker] = useState<SessionMarker>(newSessionMarker);
   const [error, setError] = useState<string | null>(null);
 
   const storage = useMemo(() => new MemoryTokenStorage(), []);
@@ -91,6 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const apiBaseUrl = getWebApiBaseUrl();
   const accountSwitch = useAccountSwitchGuard(purgeSessionCachesBeforeReload);
   const { onAccountChanged, onSessionUnverified } = accountSwitch.callbacks;
+  const { releaseAfterExplicitTransition } = accountSwitch;
 
   const client = useMemo(
     () =>
@@ -111,13 +136,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           syncPassportSessionUser(null);
           setUser(null);
+          // R13 : session terminée.
+          setSessionMarker(newSessionMarker());
           // Seules une déconnexion explicite et une absence CONFIRMÉE par le serveur font de
           // l'utilisateur un visiteur. Une perte LOCALE (refresh en erreur réseau…) — ou toute cause
           // non reconnue — laisse l'identité indéterminée : jamais de bascule publique automatique.
           setSessionStatus(reason === "explicit" || reason === "refused" ? "anonymous" : "unknown");
+          // D10 : déconnexion explicite terminée localement — le client vient d'effacer SON verrou ;
+          // le fournisseur lève le sien dans le même rendu, après le retrait des données ci-dessus.
+          if (reason === "explicit") {
+            releaseAfterExplicitTransition();
+          }
         },
       }),
-    [apiBaseUrl, storage, onAccountChanged, onSessionUnverified],
+    [apiBaseUrl, storage, onAccountChanged, onSessionUnverified, releaseAfterExplicitTransition],
   );
 
   const yunicityApi = useMemo(
@@ -139,6 +171,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const me = await client.me();
         if (!cancelled) {
           setUser(me);
+          // R13 : session établie au démarrage.
+          setSessionMarker(newSessionMarker());
           setSessionStatus("authenticated");
         }
       } catch (error) {
@@ -180,6 +214,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // E2 : aucune session avant la suspension ET refus explicite du serveur.
         onNoSession: () => {
           setUser(null);
+          // R13 : session terminée (absence confirmée au retour du cache).
+          setSessionMarker(newSessionMarker());
           setSessionStatus("anonymous");
         },
         // Masque maintenu : session vérifiée → rechargement ; sinon (réseau, réponse
@@ -230,14 +266,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           /* ignore */
         }
         setUser(response.user);
+        // R13 : nouvelle session, même si le compte est le même que la précédente.
+        setSessionMarker(newSessionMarker());
         setSessionStatus("authenticated");
+        // D10 : connexion réussie (le client a adopté le nouveau compte et levé son verrou) — le
+        // masque ne tombe qu'une fois le nouveau compte rendu. Échec : aucun déverrouillage.
+        releaseAfterExplicitTransition();
         return true;
       } catch (err) {
         setError(humanizeAuthFailure(err, "Connexion impossible."));
         return false;
       }
     },
-    [client],
+    [client, releaseAfterExplicitTransition],
   );
 
   const register = useCallback(
@@ -258,14 +299,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           /* ignore */
         }
         setUser(response.user);
+        // R13 : session adoptée à l'inscription.
+        setSessionMarker(newSessionMarker());
         setSessionStatus("authenticated");
+        // D10 (inscription) : session réellement adoptée par le client (jetons posés, verrou client
+        // levé) — même ordre que la connexion : nouveau compte rendu, puis démasquage. En attente
+        // de confirmation (retour plus haut) ou en échec : aucun déverrouillage.
+        releaseAfterExplicitTransition();
         return { status: "authenticated" };
       } catch (err) {
         setError(humanizeAuthFailure(err, "Inscription impossible."));
         return { status: "failed" };
       }
     },
-    [client],
+    [client, releaseAfterExplicitTransition],
   );
 
   const logout = useCallback(async () => {
@@ -286,6 +333,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Déconnecté localement, état serveur non confirmé : on le dit, sans rien affirmer de plus.
       if (isLogoutUnconfirmedError(error)) {
         setUser(null);
+        setSessionMarker(newSessionMarker());
         setSessionStatus("anonymous");
         setError(error.message);
         return;
@@ -293,6 +341,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw error;
     }
     setUser(null);
+    // R13 : session terminée.
+    setSessionMarker(newSessionMarker());
     setSessionStatus("anonymous");
   }, [client]);
 
@@ -300,7 +350,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     user,
     isLoading,
     sessionStatus,
+    sessionMarker,
     isAuthenticated: user !== null,
+    sessionBlocked: accountSwitch.blocked,
     error,
     yunicityApi,
     login,

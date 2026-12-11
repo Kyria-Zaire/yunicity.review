@@ -36,8 +36,12 @@ import {
   sessionExpiredError,
   sessionGuardError,
   sessionSupersededError,
+  type AuthError,
+  type SessionUnverifiedCause,
+  type SessionUnverifiedReason,
 } from "./auth-errors";
 import { RefreshManager } from "./refresh-manager";
+import { REFRESH_TIMEOUT_MS, requestRefresh } from "./refresh-request";
 import { SESSION_VERIFICATION_TIMEOUT_MS, verifySessionIdentity } from "./session-verification";
 import type { TokenStorage } from "../storage/token-storage";
 
@@ -90,12 +94,21 @@ export interface AuthClientConfig {
   accountSwitchProtection?: boolean;
   /** Échéance unique de la vérification (D-B7). Tests uniquement : défaut 10 s. */
   verificationTimeoutMs?: number;
+  /**
+   * AUTH-REFRESH-TIMEOUT-01 — échéance unique du refresh protégé (envoi → en-têtes, corps,
+   * validation), distincte de `verificationTimeoutMs`. Tests uniquement : défaut 10 s. Sans effet
+   * sur le chemin historique (option désactivée).
+   */
+  refreshTimeoutMs?: number;
   /** Échéance de `/logout` (client protégé). Tests uniquement : défaut 10 s. */
   logoutTimeoutMs?: number;
   /** Appelé une seule fois quand un refresh révèle un autre compte que celui de l'onglet. */
   onAccountChanged?: (transition: AccountTransition) => void;
-  /** Appelé une seule fois quand la vérification n'aboutit pas (état sûr). */
-  onSessionUnverified?: () => void;
+  /**
+   * Appelé une seule fois quand le compte ne peut pas être confirmé (état sûr). La cause (D8) est
+   * facultative pour les consommateurs : `() => void` reste accepté.
+   */
+  onSessionUnverified?: (cause?: SessionUnverifiedCause) => void;
 }
 
 type AuthInit = RequestInit & { skipAuth?: boolean };
@@ -127,9 +140,10 @@ export class AuthClient {
   private readonly onSessionCleared?: (reason?: SessionClearReason) => void;
   private readonly guard: AccountSwitchGuard | null;
   private readonly verificationTimeoutMs: number;
+  private readonly refreshTimeoutMs: number;
   private readonly logoutTimeoutMs: number;
   private readonly onAccountChanged?: (transition: AccountTransition) => void;
-  private readonly onSessionUnverified?: () => void;
+  private readonly onSessionUnverified?: (cause?: SessionUnverifiedCause) => void;
   /** Déconnexion en cours (client protégé), réglée qu'elle réussisse ou échoue. */
   private pendingLogout: Promise<void> | null = null;
   private sessionGeneration = 0;
@@ -146,6 +160,7 @@ export class AuthClient {
     this.refreshManager = new RefreshManager(config.maxRefreshAttempts);
     this.guard = config.accountSwitchProtection === true ? new AccountSwitchGuard() : null;
     this.verificationTimeoutMs = config.verificationTimeoutMs ?? SESSION_VERIFICATION_TIMEOUT_MS;
+    this.refreshTimeoutMs = config.refreshTimeoutMs ?? REFRESH_TIMEOUT_MS;
     this.logoutTimeoutMs = config.logoutTimeoutMs ?? LOGOUT_TIMEOUT_MS;
     this.onAccountChanged = config.onAccountChanged;
     this.onSessionUnverified = config.onSessionUnverified;
@@ -616,33 +631,61 @@ export class AuthClient {
     isRefreshCurrent: () => boolean,
   ): Promise<string> {
     const refreshBody = await this.buildRefreshBody();
-    const response = await this.whileCurrent(
+    // AUTH-REFRESH-TIMEOUT-01 : une seule échéance (C1, D5) ; annulation LOCALE seulement (C8).
+    const outcome = await this.whileCurrent(
       generation,
-      this.rawFetch(`${this.apiPrefix}/refresh`, {
-        method: "POST",
-        headers: this.buildHeaders({ json: true, skipAuth: true }),
-        body: refreshBody ? JSON.stringify(refreshBody) : undefined,
-        credentials: this.useCookies() ? "include" : "same-origin",
+      requestRefresh({
+        url: `${this.apiPrefix}/refresh`,
+        init: {
+          method: "POST",
+          headers: this.buildHeaders({ json: true, skipAuth: true }),
+          body: refreshBody ? JSON.stringify(refreshBody) : undefined,
+          credentials: this.useCookies() ? "include" : "same-origin",
+        },
+        timeoutMs: this.refreshTimeoutMs,
+        fetchImpl: (input, init) => this.rawFetch(input, init),
       }),
       isRefreshCurrent,
     );
-    if (!response.ok) {
-      throw await this.whileCurrent(generation, parseApiError(response), isRefreshCurrent);
+    // Ici la génération est revérifiée (C6) : un refresh périmé n'a ni verrou ni notification.
+    if (outcome.kind === "rejected") {
+      throw outcome.error;
     }
-    const data = await this.whileCurrent(
-      generation,
-      response.json() as Promise<RefreshResponse>,
-      isRefreshCurrent,
-    );
-    await this.verifyRefreshedIdentity(guard, data.access_token, generation, isRefreshCurrent);
+    if (outcome.kind === "failed") {
+      // D1 / D3 : indéterminé, jamais visiteur — verrou + écran sûr, aucun jeton publié.
+      throw await this.lockUnverified(
+        guard,
+        generation,
+        outcome.reason === "timeout" ? "refresh-timeout" : "refresh-invalid-response",
+      );
+    }
+    await this.verifyRefreshedIdentity(guard, outcome.accessToken, generation, isRefreshCurrent);
     await this.enqueueTokenWrite(generation, async () => {
-      await this.storage.setAccessToken(data.access_token);
-      if (data.refresh_token && this.storage.setRefreshToken) {
-        await this.storage.setRefreshToken(data.refresh_token);
+      await this.storage.setAccessToken(outcome.accessToken);
+      if (outcome.refreshToken && this.storage.setRefreshToken) {
+        await this.storage.setRefreshToken(outcome.refreshToken);
       }
     });
     this.assertCurrent(generation, isRefreshCurrent);
-    return data.access_token;
+    return outcome.accessToken;
+  }
+
+  /**
+   * Verrou `SESSION_UNVERIFIED` (notification unique avec sa cause), puis effacement du jeton
+   * d'accès de CETTE génération. Rend l'erreur à lever. L'appelant a revérifié la génération.
+   */
+  private async lockUnverified(
+    guard: AccountSwitchGuard,
+    generation: number,
+    reason: SessionUnverifiedReason,
+  ): Promise<AuthError> {
+    if (guard.lock(SESSION_UNVERIFIED)) {
+      this.onSessionUnverified?.({ reason });
+    }
+    await this.enqueueTokenWrite(generation, async () => {
+      await this.storage.setAccessToken(null);
+    });
+    return sessionGuardError(SESSION_UNVERIFIED);
   }
 
   /**
@@ -666,13 +709,7 @@ export class AuthClient {
     });
     this.assertCurrent(generation, isRefreshCurrent);
     if (outcome.kind === "failed") {
-      if (guard.lock(SESSION_UNVERIFIED)) {
-        this.onSessionUnverified?.();
-      }
-      await this.enqueueTokenWrite(generation, async () => {
-        await this.storage.setAccessToken(null);
-      });
-      throw sessionGuardError(SESSION_UNVERIFIED);
+      throw await this.lockUnverified(guard, generation, "verification-failed");
     }
     const previousUserId = guard.reference;
     if (guard.decide(outcome.userId) === "changed" && previousUserId !== null) {
