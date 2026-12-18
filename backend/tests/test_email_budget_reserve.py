@@ -313,30 +313,42 @@ async def test_concurrency_against_a_real_redis() -> None:
     Ne tourne que si `REDIS_URL` est fourni (pile docker-ci). Ignoré sur un poste
     ou un runner sans Redis : la doublure ci-dessus ne prouve que la logique
     Python, pas l'atomicité du script.
+
+    Le client global n'existe qu'après `init_redis` (posé au démarrage de l'app,
+    ou par la fixture `auth_client`) : ce test l'ouvre lui-même, puis le ferme
+    dans tous les cas, y compris si une assertion échoue.
     """
     url = os.environ.get("REDIS_URL", "").strip()
     if not url:
         pytest.skip("REDIS_URL absent : atomicité du script non éprouvée contre un vrai Redis")
 
     from app.core.config import get_settings
-    from app.integrations.redis import close_redis, get_redis_client
+    from app.integrations.redis import close_redis, get_redis_client, init_redis
 
     get_settings.cache_clear()
-    client = get_redis_client()
-    assert client is not None
-    jour = datetime(2000, 1, 3, 12, 0, 0, tzinfo=UTC)
-    await client.delete(budget_key(jour))
+    # La fixture autouse `reset_async_runtime_state` ferme le client après chaque
+    # test : un client déjà ouvert ici serait une fuite d'un autre test.
+    assert get_redis_client() is None, "client Redis global déjà ouvert avant ce test"
     try:
-        budget = _budget(total=20, reserve=10)
-        courants = await asyncio.gather(
-            *(budget.try_consume(EmailCategory.ROUTINE, now=jour) for _ in range(60))
-        )
-        critiques = await asyncio.gather(
-            *(budget.try_consume(EmailCategory.CRITICAL, now=jour) for _ in range(30))
-        )
-        assert sum(courants) == 10
-        assert sum(critiques) == 10
-        assert int(await client.get(budget_key(jour))) == 20
+        await init_redis(get_settings())
+        client = get_redis_client()
+        assert client is not None, "init_redis n'a ouvert aucun client malgré REDIS_URL"
+        jour = datetime(2000, 1, 3, 12, 0, 0, tzinfo=UTC)
+        cle = budget_key(jour)
+        await client.delete(cle)
+        try:
+            budget = _budget(total=20, reserve=10)
+            courants = await asyncio.gather(
+                *(budget.try_consume(EmailCategory.ROUTINE, now=jour) for _ in range(60))
+            )
+            critiques = await asyncio.gather(
+                *(budget.try_consume(EmailCategory.CRITICAL, now=jour) for _ in range(30))
+            )
+            assert sum(courants) == 10
+            assert sum(critiques) == 10
+            assert int(await client.get(cle)) == 20
+        finally:
+            await client.delete(cle)
     finally:
-        await client.delete(budget_key(jour))
         await close_redis()
+    assert get_redis_client() is None
