@@ -104,7 +104,7 @@ async def reserve_slot(key: str, limit: int, window_seconds: int) -> bool:
         return True
 
     try:
-        rank = int(await _eval(client, _RESERVE_SLOT, key, str(limit), str(window_seconds)))
+        rank = await reserve_slot_rank(client, key, limit, window_seconds)
     except Exception:
         logger.error("reserve_slot_backend_unavailable key=%s", key, exc_info=True)
         raise AppError(
@@ -114,6 +114,17 @@ async def reserve_slot(key: str, limit: int, window_seconds: int) -> bool:
         ) from None
 
     return rank >= 0
+
+
+async def reserve_slot_rank(client: Any, key: str, limit: int, window_seconds: int) -> int:
+    """Exécute la réservation atomique et rend le rang obtenu, ou -1 si plein.
+
+    Brique commune au plafond global d'inscriptions et au budget d'e-mails : un
+    refus ne touche JAMAIS le compteur, et deux appels concurrents ne peuvent pas
+    lire la même valeur avant d'incrémenter. Ne rattrape rien : chaque appelant
+    décide de sa politique en cas de panne (503 ici, report de l'envoi là-bas).
+    """
+    return int(await _eval(client, _RESERVE_SLOT, key, str(limit), str(window_seconds)))
 
 
 async def release_slot(key: str) -> None:

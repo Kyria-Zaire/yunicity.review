@@ -15,6 +15,18 @@ catégories :
 
 Épuisement n'est jamais synonyme de perte : le compte est créé, son jeton est en
 base, et le renvoi régénère un lien dès que le budget repart.
+
+**Un refus ne consomme rien** (C8, REGISTRATION-REOPEN-01). Le compteur était
+incrémenté avant d'être comparé au plafond : chaque confirmation refusée restait
+comptée, et une vague d'inscriptions finissait par entamer la réserve critique.
+La vérification, l'incrément et le TTL sont désormais une seule exécution côté
+Redis — le script de réservation déjà employé par le plafond global.
+
+**Une place accordée n'est jamais rendue.** Elle correspond à une tentative
+transmise au fournisseur, ou sur le point de l'être ; si l'envoi échoue ensuite
+(délai dépassé, transport coupé, erreur HTTP), son issue réelle est inconnue :
+l'e-mail a pu partir et être décompté par le fournisseur. La rembourser ferait
+dépasser son quota.
 """
 
 from __future__ import annotations
@@ -24,6 +36,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 
 from app.core.config import Settings
+from app.core.rate_limit import reserve_slot_rank
 from app.integrations.redis import get_redis_client
 
 logger = logging.getLogger(__name__)
@@ -51,7 +64,7 @@ def _seconds_until_utc_midnight(now: datetime) -> int:
 
 
 class EmailBudget:
-    """Réservation d'un envoi. Fail-OPEN délibéré — voir `try_consume`."""
+    """Réservation d'un envoi. Fail-CLOSED — voir `try_consume`."""
 
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
@@ -87,24 +100,25 @@ class EmailBudget:
         )
 
         try:
-            key = budget_key(instant)
-            used = int(await client.incr(key))
-            if used == 1:
-                await client.expire(key, _seconds_until_utc_midnight(instant))
+            # Atomique : une place n'est prise que si le plafond de la catégorie
+            # n'est pas atteint. Un refus laisse le compteur intact, de sorte
+            # qu'aucune confirmation refusée n'entame la réserve critique.
+            used = await reserve_slot_rank(
+                client,
+                budget_key(instant),
+                plafond,
+                _seconds_until_utc_midnight(instant),
+            )
         except Exception:
             # Injoignable : on ne peut ni compter ni garantir. Differer est le
             # seul comportement qui ne risque ni le quota ni le spam.
             logger.error("email_budget_backend_unavailable", exc_info=True)
             return False
 
-        if used > plafond:
-            # L'incrément a déjà eu lieu : le compteur surestime légèrement la
-            # consommation réelle une fois le plafond franchi. C'est volontaire —
-            # sur-compter fait rester en deçà du quota, sous-compter le dépasse.
+        if used < 0:
             logger.warning(
-                "email_budget_exhausted category=%s used=%s cap=%s",
+                "email_budget_exhausted category=%s cap=%s",
                 category.value,
-                used,
                 plafond,
             )
             return False

@@ -172,3 +172,42 @@ describe("AUTH-04B — soumission tardive depuis une page restée ouverte", () =
     );
   });
 });
+
+/**
+ * Pilote sans échéance — REGISTRATION-REOPEN-01. Charges réellement émises par
+ * `/auth/registration-status` : voir `backend/tests/test_registration_pilot_no_expiry.py`.
+ */
+const SANS_ECHEANCE = { ...PENDANT, closes_at: null };
+
+/** Mode déclaré inconnu (C11) : fermé ET signalé, jamais une erreur 500. */
+const MODE_INCONNU = {
+  open: false,
+  mode: "closed",
+  temporarily_unavailable: true,
+  turnstile_required: false,
+  turnstile_site_key: null,
+  closes_at: null,
+};
+
+describe("REGISTRATION-REOPEN-01 — pilote sans échéance et mode inconnu", () => {
+  beforeEach(() => {
+    mocks.retry.mockReset();
+    mocks.useRegistrationStatus.mockReset();
+  });
+  afterEach(cleanup);
+
+  it("pilote sans échéance : le formulaire est monté, sans widget Turnstile", () => {
+    const view = monter(SANS_ECHEANCE);
+    expect(screen.getByTestId("registration-form")).toBeTruthy();
+    expect(screen.queryByTestId("turnstile-widget")).toBeNull();
+    expect(view.container.querySelector('[data-register-state="unavailable"]')).toBeNull();
+    expect(view.container.querySelector('[data-register-state="closed"]')).toBeNull();
+  });
+
+  it("mode inconnu : écran indisponible, jamais un formulaire ni l'écran « fermé »", () => {
+    const view = monter(MODE_INCONNU);
+    expect(screen.queryByTestId("registration-form")).toBeNull();
+    expect(view.container.querySelector('[data-register-state="unavailable"]')).toBeTruthy();
+    expect(view.container.querySelectorAll("input")).toHaveLength(0);
+  });
+});

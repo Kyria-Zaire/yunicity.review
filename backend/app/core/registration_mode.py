@@ -19,6 +19,15 @@ refermait. La règle tient désormais en une ligne, évaluée à CHAQUE requête
 Aucun planificateur n'est introduit, et c'est délibéré : une tâche de fond peut
 mourir, prendre du retard, ou ne pas exister sur une seconde instance. Une
 comparaison faite sur le chemin de la requête, elle, ne peut pas être oubliée.
+
+REGISTRATION-REOPEN-01 ajoute une seule exception, explicite : le mot exact
+`never`, avec `REGISTRATION_MODE=pilot` DÉCLARÉ, ouvre un pilote sans échéance.
+Une fin absente, illisible, sans fuseau ou approchante reste une faute : elle
+ferme et `/ready` la nomme. L'oubli et la décision ne se confondent donc pas.
+
+Un mode déclaré inconnu ferme aussi, et se nomme (`REGISTRATION_MODE`) — il
+levait auparavant `ValueError`, soit une erreur 500 sur le statut, l'inscription
+et `/ready`.
 """
 
 from __future__ import annotations
@@ -35,6 +44,12 @@ class RegistrationMode(StrEnum):
     CLOSED = "closed"
     PILOT = "pilot"
     PUBLIC = "public"
+
+
+#: Seule valeur de `REGISTRATION_CLOSES_AT` qui ouvre un pilote sans échéance.
+#: Comparée exactement (casse et espaces de bord ignorés) : `none`, `null`,
+#: `false`, `0` ou une faute de frappe restent illisibles, donc fermants.
+OPEN_ENDED_CUTOFF = "never"
 
 
 @dataclass(frozen=True)
@@ -84,6 +99,44 @@ def parse_registration_cutoff(raw: str) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
+@dataclass(frozen=True)
+class PilotEnd:
+    """Fin d'un pilote, lue sans ambiguïté.
+
+    `closes_at` porte l'échéance UTC ; `None` signifie « sans échéance, voulu »
+    — jamais « absente » : une fin absente ou illisible ne produit aucun
+    `PilotEnd` (voir `read_pilot_end`).
+    """
+
+    closes_at: datetime | None
+
+
+def _is_open_ended_cutoff(raw: str) -> bool:
+    return (raw or "").strip().lower() == OPEN_ENDED_CUTOFF
+
+
+def read_pilot_end(settings: Settings) -> PilotEnd | None:
+    """Lecture unique de la fin du pilote, pour la policy ET pour `/ready`.
+
+    Trois issues, et seulement trois :
+
+    - une date avec fuseau → `PilotEnd(closes_at=<UTC>)` ;
+    - `never` avec `REGISTRATION_MODE=pilot` déclaré → `PilotEnd(closes_at=None)` ;
+    - tout le reste → `None` : inexploitable, donc fermé et signalé.
+
+    `never` exige un mode DÉCLARÉ : par le repli `REGISTRATION_ENABLED`, il
+    reste inexploitable, et le booléen historique ne peut toujours pas rouvrir
+    sans fin. Ne lève jamais.
+    """
+    raw = settings.registration_closes_at
+    if _is_open_ended_cutoff(raw):
+        if _declared_mode(settings) is RegistrationMode.PILOT:
+            return PilotEnd(closes_at=None)
+        return None
+    cutoff = parse_registration_cutoff(raw)
+    return None if cutoff is None else PilotEnd(closes_at=cutoff)
+
+
 def resolve_registration_policy(
     settings: Settings, *, now: datetime | None = None
 ) -> RegistrationPolicy:
@@ -113,10 +166,13 @@ def resolve_registration_policy(
         )
 
     if mode is RegistrationMode.PILOT:
-        cutoff = parse_registration_cutoff(settings.registration_closes_at)
+        fin = read_pilot_end(settings)
+        cutoff = None if fin is None else fin.closes_at
         return RegistrationPolicy(
             mode=mode,
-            open=cutoff is not None and instant < cutoff,
+            # `cutoff is None` ne vaut ici que pour `never` : une fin absente ou
+            # illisible ne produit aucun `PilotEnd`, donc `fin is None`.
+            open=fin is not None and (cutoff is None or instant < cutoff),
             # Configurable, mais jamais imposé : un pilote se surveille, et la
             # verification d'adresse reste obligatoire de toute facon.
             turnstile_required=settings.turnstile_required_in_pilot,
@@ -142,6 +198,26 @@ def resolve_registration_policy(
     )
 
 
+#: Valeurs reconnues de `REGISTRATION_MODE`. Une recherche dans une table, et non
+#: `RegistrationMode(valeur)` : celle-ci lève sur une valeur inconnue, et rien ne
+#: doit être rattrapé ici — une autre erreur ne serait pas masquée.
+_MODES_BY_VALUE: dict[str, RegistrationMode] = {mode.value: mode for mode in RegistrationMode}
+
+
+def _declared_value(settings: Settings) -> str:
+    return (settings.registration_mode or "").strip().lower()
+
+
+def _declared_mode(settings: Settings) -> RegistrationMode | None:
+    """Mode explicitement déclaré, ou `None` s'il est absent ou inconnu."""
+    return _MODES_BY_VALUE.get(_declared_value(settings))
+
+
+def _declared_mode_is_unknown(settings: Settings) -> bool:
+    declared = _declared_value(settings)
+    return bool(declared) and declared not in _MODES_BY_VALUE
+
+
 def _resolve_mode(settings: Settings) -> RegistrationMode:
     """Déduit le mode, en respectant l'ancienne variable le temps de la transition.
 
@@ -152,10 +228,16 @@ def _resolve_mode(settings: Settings) -> RegistrationMode:
     échéance valide. C'est volontaire : le booléen historique est exactement ce
     qui a servi à ouvrir le premier pilote, et le laisser ouvrir sans fin
     laisserait intacte la porte que ce ticket ferme.
+
+    Un mode déclaré mais INCONNU ferme (C11), sans jamais retomber sur
+    l'ancien booléen : une faute de frappe ne doit pas rouvrir par un autre
+    chemin. `registration_config_problems` nomme alors `REGISTRATION_MODE`.
     """
-    declared = (settings.registration_mode or "").strip().lower()
-    if declared:
-        return RegistrationMode(declared)
+    if _declared_mode_is_unknown(settings):
+        return RegistrationMode.CLOSED
+    declared = _declared_mode(settings)
+    if declared is not None:
+        return declared
     return RegistrationMode.PILOT if settings.registration_enabled else RegistrationMode.CLOSED
 
 
@@ -179,14 +261,22 @@ _PUBLIC_REQUIREMENTS: tuple[tuple[str, Callable[[Settings], bool]], ...] = (
 #: redemander ici casserait les pilotes locaux qui tournent légitimement avec le
 #: fournisseur `console`.
 #:
-#: Le cutoff figure ici parce qu'un pilote sans fin annoncée ne doit pas
-#: s'ouvrir. Une échéance simplement DÉPASSÉE n'est pas un défaut de
+#: Le cutoff figure ici parce qu'un pilote sans fin annoncée PAR ERREUR ne doit
+#: pas s'ouvrir. Une échéance simplement DÉPASSÉE n'est pas un défaut de
 #: configuration : elle est lisible, et la fenêtre est close — `/ready` reste
 #: donc vert, et le frontend annonce une fin plutôt qu'une indisponibilité.
+#: `never` sans mode déclaré se signale par `REGISTRATION_MODE`, la variable à
+#: corriger, plutôt que par l'échéance, qui est bien écrite.
 _PILOT_REQUIREMENTS: tuple[tuple[str, Callable[[Settings], bool]], ...] = (
     (
         "REGISTRATION_CLOSES_AT",
-        lambda s: parse_registration_cutoff(s.registration_closes_at) is not None,
+        lambda s: read_pilot_end(s) is not None or _is_open_ended_cutoff(s.registration_closes_at),
+    ),
+    (
+        "REGISTRATION_MODE",
+        lambda s: (
+            read_pilot_end(s) is not None or not _is_open_ended_cutoff(s.registration_closes_at)
+        ),
     ),
     ("RATE_LIMIT_KEY_PEPPER", lambda s: bool(s.rate_limit_key_pepper.strip())),
     ("REDIS_URL", lambda s: bool((s.redis_url or "").strip())),
@@ -205,8 +295,11 @@ def registration_config_problems(
 
     S'applique à PUBLIC et, depuis AUTH-04B, à PILOT — avec des exigences
     distinctes : voir `_PILOT_REQUIREMENTS`. CLOSED n'exige rien, puisqu'il
-    n'ouvre rien.
+    n'ouvre rien — sauf s'il résulte d'un mode déclaré inconnu (C11) : la
+    fermeture est alors une faute, et `REGISTRATION_MODE` est nommé.
     """
+    if _declared_mode_is_unknown(settings):
+        return ["REGISTRATION_MODE"]
     resolved = policy or resolve_registration_policy(settings)
     if resolved.mode is RegistrationMode.PUBLIC:
         exigences = _PUBLIC_REQUIREMENTS

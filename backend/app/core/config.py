@@ -134,7 +134,11 @@ class Settings(BaseSettings):
     #: doit pas empecher l'API de demarrer. Refuser le demarrage transformerait
     #: une faute de frappe en panne totale, connexion des comptes existants
     #: comprise, alors qu'elle ne doit refermer que l'inscription.
-    #: Lecture et validation : `parse_registration_cutoff`.
+    #:
+    #: Seule exception (REGISTRATION-REOPEN-01) : le mot exact `never`, avec
+    #: `REGISTRATION_MODE=pilot` DÉCLARÉ, ouvre un pilote sans échéance. L'oubli
+    #: et la décision restent distincts : vide ou illisible ferme toujours.
+    #: Lecture et validation : `read_pilot_end`, sur `parse_registration_cutoff`.
     registration_closes_at: str = Field(default="", alias="REGISTRATION_CLOSES_AT")
     #: Turnstile en mode PILOT : configurable, jamais impose. En PUBLIC il est
     #: toujours exige, sans reglage possible.

@@ -346,6 +346,13 @@ async def test_routine_email_stops_before_the_reserve(monkeypatch: pytest.Monkey
         async def expire(self, _key: str, _ttl: int) -> None:
             return None
 
+        async def eval(self, _script: str, _numkeys: int, _key: str, limit: str, _ttl: str) -> int:
+            # Réservation atomique (C8) : un refus ne compte rien.
+            if compteur["valeur"] >= int(limit):
+                return -1
+            compteur["valeur"] += 1
+            return compteur["valeur"]
+
     monkeypatch.setattr("app.services.email_budget.get_redis_client", lambda: _Redis())
 
     budget = EmailBudget(_settings(EMAIL_DAILY_BUDGET=90, EMAIL_DAILY_BUDGET_RESERVE=10))
@@ -366,6 +373,13 @@ async def test_critical_email_may_use_the_reserve(monkeypatch: pytest.MonkeyPatc
 
         async def expire(self, _key: str, _ttl: int) -> None:
             return None
+
+        async def eval(self, _script: str, _numkeys: int, _key: str, limit: str, _ttl: str) -> int:
+            # Réservation atomique (C8) : un refus ne compte rien.
+            if compteur["valeur"] >= int(limit):
+                return -1
+            compteur["valeur"] += 1
+            return compteur["valeur"]
 
     monkeypatch.setattr("app.services.email_budget.get_redis_client", lambda: _Redis())
 

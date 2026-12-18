@@ -177,6 +177,9 @@ async def test_an_unreachable_redis_now_defers_the_email(
         async def expire(self, _key: str, _ttl: int) -> None:
             return None
 
+        async def eval(self, *_args: object) -> int:
+            raise RuntimeError("redis down")
+
     monkeypatch.setattr("app.services.email_budget.get_redis_client", lambda: _Redis())
 
     budget = EmailBudget(_settings(EMAIL_DAILY_BUDGET=90))

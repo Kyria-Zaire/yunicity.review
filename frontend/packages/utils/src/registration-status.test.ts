@@ -147,3 +147,41 @@ describe("clés et script Turnstile", () => {
     expect(TURNSTILE_SCRIPT_URL).toContain("render=explicit");
   });
 });
+
+describe("pilote sans échéance et mode inconnu (REGISTRATION-REOPEN-01)", () => {
+  const SANS_ECHEANCE = {
+    open: true,
+    mode: "pilot",
+    temporarily_unavailable: false,
+    turnstile_required: false,
+    turnstile_site_key: null,
+    closes_at: null,
+  };
+
+  it("accepte un PILOT ouvert sans échéance et conserve l'absence de date", () => {
+    const statut = parseRegistrationStatus(SANS_ECHEANCE);
+    expect(statut).toEqual(SANS_ECHEANCE);
+    expect(statut && isRegistrationFormUsable(statut)).toBe(true);
+    expect(statut && shouldRenderTurnstile(statut)).toBe(false);
+  });
+
+  it("une configuration PILOT fautive est rejetée : jamais de formulaire", () => {
+    // `pilot` fermé est hors contrat pour l'analyseur (constat C2) : `null`, que
+    // le hook traduit en écran « indisponible ». Fermant dans tous les cas.
+    expect(
+      parseRegistrationStatus({ ...SANS_ECHEANCE, open: false, temporarily_unavailable: true }),
+    ).toBeNull();
+  });
+
+  it("un mode inconnu, annoncé fermé et indisponible, est lu sans ouvrir", () => {
+    const statut = parseRegistrationStatus({
+      ...SANS_ECHEANCE,
+      open: false,
+      mode: "closed",
+      temporarily_unavailable: true,
+    });
+    expect(statut).not.toBeNull();
+    expect(statut?.temporarily_unavailable).toBe(true);
+    expect(statut && isRegistrationFormUsable(statut)).toBe(false);
+  });
+});
