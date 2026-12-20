@@ -20,6 +20,8 @@ import {
   VERIFY_EMAIL_PAGE_TITLE,
   VERIFY_EMAIL_PENDING_BODY,
   VERIFY_EMAIL_PENDING_TITLE,
+  VERIFY_EMAIL_REPLACED_BODY,
+  VERIFY_EMAIL_REPLACED_TITLE,
   VERIFY_EMAIL_RESEND_VALIDATION_EMAIL,
   VERIFY_EMAIL_SUCCESS_BODY,
   VERIFY_EMAIL_SUCCESS_TITLE,
@@ -37,6 +39,7 @@ export type EmailVerificationStatus =
   | "invalid"
   | "expired"
   | "already_used"
+  | "replaced"
   | "failed";
 
 export type EmailVerificationView = {
@@ -75,6 +78,8 @@ export function resolveVerificationFailure(error: unknown): EmailVerificationSta
       return "expired";
     case "VERIFICATION_TOKEN_ALREADY_USED":
       return "already_used";
+    case "VERIFICATION_TOKEN_REPLACED":
+      return "replaced";
     default:
       return "failed";
   }
@@ -125,6 +130,16 @@ export function buildEmailVerificationView(
         // la connexion est la sortie la plus probable, le renvoi reste offert.
         canResend: true,
         showLoginCta: true,
+      };
+    case "replaced":
+      return {
+        status,
+        title: VERIFY_EMAIL_REPLACED_TITLE,
+        body: VERIFY_EMAIL_REPLACED_BODY,
+        // Adresse NON confirmée : la connexion n'est pas une sortie. Le renvoi
+        // reste manuel, via le formulaire.
+        canResend: true,
+        showLoginCta: false,
       };
     case "failed":
       return {

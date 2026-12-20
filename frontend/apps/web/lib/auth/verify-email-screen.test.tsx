@@ -94,6 +94,7 @@ describe("VerifyEmailScreen — confirmation par jeton", () => {
   it.each([
     ["VERIFICATION_TOKEN_EXPIRED", /Lien expiré/i],
     ["VERIFICATION_TOKEN_ALREADY_USED", /Lien déjà utilisé/i],
+    ["VERIFICATION_TOKEN_REPLACED", /Lien remplacé/i],
     ["INVALID_VERIFICATION_TOKEN", /Lien invalide/i],
   ])("affiche l'état correspondant au code %s", async (code, expected) => {
     searchParamsMock.token = "jeton-rejete";
@@ -104,6 +105,22 @@ describe("VerifyEmailScreen — confirmation par jeton", () => {
     await screen.findByText(expected);
     // Un échec laisse toujours une porte de sortie.
     expect(screen.getByRole("button", { name: /Recevoir un nouveau lien/i })).toBeTruthy();
+  });
+
+  it("lien remplacé : propose le renvoi, sans bouton de connexion ni renvoi automatique", async () => {
+    searchParamsMock.token = "jeton-remplace";
+    clientMock.verifyEmail.mockRejectedValue(
+      new AuthError("VERIFICATION_TOKEN_REPLACED", "remplacé", 400),
+    );
+
+    render(<VerifyEmailScreen />);
+
+    await screen.findByText(/Lien remplacé/i);
+    expect(screen.getByText(/un nouveau lien de confirmation a été demandé/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Recevoir un nouveau lien/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Se connecter$/i })).toBeNull();
+    expect(clientMock.resendVerification).not.toHaveBeenCalled();
+    expect(routerMock.replace).toHaveBeenCalledWith("/login/verify-email");
   });
 
   it("retire le jeton de l'URL même quand la confirmation échoue", async () => {

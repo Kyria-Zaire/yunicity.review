@@ -19,6 +19,7 @@ export const VERIFY_EMAIL_PENDING_HINT =
 export const VERIFY_EMAIL_INVALID_TITLE = "Lien invalide";
 export const VERIFY_EMAIL_EXPIRED_TITLE = "Lien expiré";
 export const VERIFY_EMAIL_ALREADY_USED_TITLE = "Lien déjà utilisé";
+export const VERIFY_EMAIL_REPLACED_TITLE = "Lien remplacé";
 
 export const VERIFY_EMAIL_INVALID_BODY =
   "Ce lien de confirmation n'est pas valide. Demandez-en un nouveau ci-dessous.";
@@ -26,6 +27,14 @@ export const VERIFY_EMAIL_EXPIRED_BODY =
   "Ce lien a expiré. Demandez-en un nouveau ci-dessous, il reste valable 24 heures.";
 export const VERIFY_EMAIL_ALREADY_USED_BODY =
   "Ce lien a déjà servi. Si votre adresse est confirmée, connectez-vous directement.";
+/**
+ * Lien remplacé par une demande plus récente (code VERIFICATION_TOKEN_REPLACED).
+ *
+ * N'affirme pas qu'un e-mail est parti : le renvoi qui a remplacé ce lien a pu
+ * échouer à l'envoi (AUTH-VERIFY-LINK-REPLACED-01, D3).
+ */
+export const VERIFY_EMAIL_REPLACED_BODY =
+  "Ce lien n'est plus valable, car un nouveau lien de confirmation a été demandé. Vous pouvez demander un nouveau lien ci-dessous.";
 export const VERIFY_EMAIL_FAILURE_BODY =
   "La confirmation n'a pas abouti. Réessayez ou demandez un nouveau lien.";
 

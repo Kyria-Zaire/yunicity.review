@@ -30,6 +30,7 @@ describe("resolveVerificationFailure", () => {
     ["INVALID_VERIFICATION_TOKEN", "invalid"],
     ["VERIFICATION_TOKEN_EXPIRED", "expired"],
     ["VERIFICATION_TOKEN_ALREADY_USED", "already_used"],
+    ["VERIFICATION_TOKEN_REPLACED", "replaced"],
   ])("traduit %s en %s", (code, expected) => {
     expect(resolveVerificationFailure(new AuthError(code, "peu importe", 400))).toBe(expected);
   });
@@ -70,6 +71,25 @@ describe("buildEmailVerificationView", () => {
     expect(view.canResend).toBe(true);
   });
 
+  it("propose un nouveau lien, sans connexion, quand le lien a été remplacé", () => {
+    // AUTH-VERIFY-LINK-REPLACED-01 : l'adresse n'est PAS confirmée — pousser vers
+    // la connexion serait trompeur. Aucun renvoi automatique : le formulaire suffit.
+    const view = buildEmailVerificationView("replaced");
+    expect(view.title).toBe("Lien remplacé");
+    expect(view.body).toBe(
+      "Ce lien n'est plus valable, car un nouveau lien de confirmation a été demandé. Vous pouvez demander un nouveau lien ci-dessous.",
+    );
+    expect(view.canResend).toBe(true);
+    expect(view.showLoginCta).toBe(false);
+  });
+
+  it("n'affirme jamais qu'un lien a été envoyé quand le lien a été remplacé", () => {
+    // Le renvoi qui a remplacé ce lien a pu échouer à l'envoi : rien ne garantit
+    // qu'un e-mail soit parti.
+    const view = buildEmailVerificationView("replaced");
+    expect(`${view.title} ${view.body}`).not.toMatch(/envoy|reçu|boîte de réception/i);
+  });
+
   it("donne un titre et un corps non vides à chaque état", () => {
     const statuses = [
       "pending",
@@ -78,6 +98,7 @@ describe("buildEmailVerificationView", () => {
       "invalid",
       "expired",
       "already_used",
+      "replaced",
       "failed",
     ] as const;
     for (const status of statuses) {

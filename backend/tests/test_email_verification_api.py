@@ -20,6 +20,7 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from app.core.config import get_settings
 from app.db.session import get_engine
+from app.integrations.resend_email import EmailDeliveryError
 from app.models.email_verification_token import EmailVerificationToken
 from app.models.user import User
 from app.services.email_verification_service import (
@@ -389,11 +390,110 @@ async def test_resend_verification_invalidates_the_previous_link(
     assert response.status_code == 200
     assert len(sent_links) == 2
 
+    # L'ancien lien reste invalidé en base : le renvoi ne relâche rien.
+    old_row = await _load_token(first_token)
+    assert old_row.used_at is not None
+
+    # AUTH-VERIFY-LINK-REPLACED-01 : ce test attendait auparavant
+    # `VERIFICATION_TOKEN_ALREADY_USED`, ce qui entérinait le défaut — un lien
+    # remplacé, adresse NON confirmée, affiché « déjà utilisé ». Le refus reste
+    # un 400 qui n'accorde rien ; seul son motif devient exact.
+    stale = await _verify(auth_client, first_token)
+    assert stale.status_code == 400
+    assert stale.json()["code"] == "VERIFICATION_TOKEN_REPLACED"
+    assert (await _load_user(verify_payload["email"])).is_verified is False
+
+    assert (await _verify(auth_client, _token_from(sent_links[1]))).status_code == 200
+
+
+async def test_a_replaced_link_is_reported_as_replaced_even_when_the_new_email_fails(
+    pepper_env: None,
+    auth_client: AsyncClient,
+    verify_payload: dict[str, str],
+    sent_links: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Course R2 : le renvoi invalide l'ancien lien même si l'envoi échoue.
+
+    Ce comportement est consigné hors lot (D3). Ce test fixe ce que l'utilisateur
+    lit alors : « remplacé », jamais une affirmation qu'un lien est parti.
+    """
+    await _register(auth_client, verify_payload, expected=201)
+    first_token = _token_from(sent_links[0])
+    await _age_last_token(verify_payload["email"])
+
+    async def _provider_down(*, to: str, verification_url: str, settings: object) -> None:
+        raise EmailDeliveryError("provider down")
+
+    monkeypatch.setattr(
+        "app.services.email_verification_service.send_email_verification_email",
+        _provider_down,
+    )
+    response = await auth_client.post(
+        "/api/v1/auth/resend-verification",
+        json={"email": verify_payload["email"]},
+    )
+    assert response.status_code == 200
+    assert response.json()["message"] == GENERIC_RESEND_MESSAGE
+    assert len(sent_links) == 1, "aucun nouveau lien n'a été remis"
+
+    stale = await _verify(auth_client, first_token)
+    assert stale.status_code == 400
+    body = stale.json()
+    assert body["code"] == "VERIFICATION_TOKEN_REPLACED"
+    assert "envoy" not in body["detail"].lower(), "aucun envoi ne doit être affirmé"
+    assert verify_payload["email"] not in body["detail"]
+    assert first_token not in body["detail"]
+    assert (await _load_user(verify_payload["email"])).is_verified is False
+
+
+async def test_a_replaced_then_expired_link_is_reported_as_replaced(
+    pepper_env: None,
+    auth_client: AsyncClient,
+    verify_payload: dict[str, str],
+    sent_links: list[str],
+) -> None:
+    await _register(auth_client, verify_payload, expected=201)
+    first_token = _token_from(sent_links[0])
+    await _age_last_token(verify_payload["email"])
+    response = await auth_client.post(
+        "/api/v1/auth/resend-verification",
+        json={"email": verify_payload["email"]},
+    )
+    assert response.status_code == 200
+    assert len(sent_links) == 2
+
+    await _expire_token(first_token)
+
+    stale = await _verify(auth_client, first_token)
+    assert stale.status_code == 400
+    assert stale.json()["code"] == "VERIFICATION_TOKEN_REPLACED"
+    assert (await _load_user(verify_payload["email"])).is_verified is False
+
+
+async def test_a_replaced_link_reopened_after_confirmation_reports_already_used(
+    pepper_env: None,
+    auth_client: AsyncClient,
+    verify_payload: dict[str, str],
+    sent_links: list[str],
+) -> None:
+    """Adresse confirmée par le lien récent : « déjà utilisé » reste le bon motif (D4)."""
+    await _register(auth_client, verify_payload, expected=201)
+    first_token = _token_from(sent_links[0])
+    await _age_last_token(verify_payload["email"])
+    response = await auth_client.post(
+        "/api/v1/auth/resend-verification",
+        json={"email": verify_payload["email"]},
+    )
+    assert response.status_code == 200
+    assert len(sent_links) == 2
+
+    assert (await _verify(auth_client, _token_from(sent_links[1]))).status_code == 200
+
     stale = await _verify(auth_client, first_token)
     assert stale.status_code == 400
     assert stale.json()["code"] == "VERIFICATION_TOKEN_ALREADY_USED"
-
-    assert (await _verify(auth_client, _token_from(sent_links[1]))).status_code == 200
+    assert (await _load_user(verify_payload["email"])).is_verified is True
 
 
 async def test_resend_verification_respects_the_minimum_delay(
@@ -428,6 +528,27 @@ async def _age_last_token(email: str) -> None:
         )
         stored = result.scalar_one()
         stored.created_at = datetime.now(UTC) - timedelta(minutes=5)
+        session.add(stored)
+        await session.commit()
+
+
+async def _load_token(raw_token: str) -> EmailVerificationToken:
+    token_hash = hash_verification_token(raw_token, get_settings().email_verification_token_pepper)
+    async with _session_factory()() as session:
+        result = await session.execute(
+            select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash)
+        )
+        return result.scalar_one()
+
+
+async def _expire_token(raw_token: str) -> None:
+    token_hash = hash_verification_token(raw_token, get_settings().email_verification_token_pepper)
+    async with _session_factory()() as session:
+        result = await session.execute(
+            select(EmailVerificationToken).where(EmailVerificationToken.token_hash == token_hash)
+        )
+        stored = result.scalar_one()
+        stored.expires_at = datetime.now(UTC) - timedelta(minutes=1)
         session.add(stored)
         await session.commit()
 

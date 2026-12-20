@@ -54,6 +54,7 @@ RESEND_MIN_INTERVAL_SECONDS = 60
 _REJECTION_DETAILS = {
     "INVALID_VERIFICATION_TOKEN": "Ce lien de confirmation n'est pas valide.",
     "VERIFICATION_TOKEN_ALREADY_USED": "Ce lien a déjà été utilisé.",
+    "VERIFICATION_TOKEN_REPLACED": "Ce lien a été remplacé par un lien plus récent.",
     "VERIFICATION_TOKEN_EXPIRED": "Ce lien de confirmation a expiré.",
 }
 
@@ -199,7 +200,21 @@ class EmailVerificationService:
         if existing is None:
             return "INVALID_VERIFICATION_TOKEN"
         if existing.used_at is not None:
-            return "VERIFICATION_TOKEN_ALREADY_USED"
+            # `used_at` couvre deux faits : une consommation (`claim`) et un
+            # remplacement par un lien plus recent (`invalidate_unused_for_user`).
+            # Invariant qui permet de les separer, anciennes lignes comprises :
+            # `is_verified` ne passe a vrai QUE dans la transaction de `claim`
+            # (`verify` ci-dessus) et n'est jamais remis a faux. Un lien marque
+            # d'un compte non verifie n'a donc jamais servi : il a ete remplace.
+            # Si une fonctionnalite remet un jour `is_verified` a faux, cette
+            # deduction devient fausse : il faudra un marqueur de remplacement
+            # distinct en base (option B d'AUTH-VERIFY-LINK-REPLACED-01).
+            user = await self._users.get_by_id(existing.user_id)
+            if user is None:
+                return "INVALID_VERIFICATION_TOKEN"
+            if user.is_verified:
+                return "VERIFICATION_TOKEN_ALREADY_USED"
+            return "VERIFICATION_TOKEN_REPLACED"
         return "VERIFICATION_TOKEN_EXPIRED"
 
 
