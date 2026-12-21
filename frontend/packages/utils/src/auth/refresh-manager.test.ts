@@ -26,6 +26,46 @@ describe("RefreshManager", () => {
     await expect(manager.refresh(refreshFn)).rejects.toMatchObject({ code: "REFRESH_LIMIT" });
   });
 
+  it("C4 an old refresh ending after reset neither clears the newer in-flight refresh nor resets attempts", async () => {
+    const manager = new RefreshManager(1);
+    let releaseOld: (token: string) => void = () => undefined;
+    const old = manager.refresh(() => new Promise<string>((resolve) => { releaseOld = resolve; }));
+    manager.reset();
+    let releaseNew: (token: string) => void = () => undefined;
+    const newer = manager.refresh(() => new Promise<string>((resolve) => { releaseNew = resolve; }));
+
+    releaseOld("ancien");
+    await old;
+    // Le refresh plus récent est toujours celui en cours (l'ancien ne l'a pas effacé).
+    const stillPending = manager.pending();
+    expect(stillPending).not.toBeNull();
+
+    releaseNew("nouveau");
+    await expect(stillPending).resolves.toBe("nouveau");
+    await expect(newer).resolves.toBe("nouveau");
+    expect(manager.pending()).toBeNull();
+    // L'ancien succès n'a pas remis le compteur à zéro au profit d'une tentative supplémentaire :
+    // seul le succès courant l'a fait, donc un nouveau refresh est permis.
+    await expect(manager.refresh(async () => "suivant")).resolves.toBe("suivant");
+  });
+
+  it("C4 tells a refresh function whether it is still the current one", async () => {
+    const manager = new RefreshManager(2);
+    let isCurrent: () => boolean = () => true;
+    let release: (token: string) => void = () => undefined;
+    const pending = manager.refresh((current) => {
+      isCurrent = current;
+      return new Promise<string>((resolve) => { release = resolve; });
+    });
+    expect(isCurrent()).toBe(true);
+
+    manager.reset();
+
+    expect(isCurrent()).toBe(false);
+    release("ancien");
+    await pending;
+  });
+
   it("resets attempt counter after success", async () => {
     const manager = new RefreshManager(2);
     const refreshFn = vi

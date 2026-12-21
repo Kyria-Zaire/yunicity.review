@@ -5,6 +5,7 @@ import { createAdminCockpitApi, type AdminCockpitApi } from "@/lib/admin-cockpit
 import { createAdminActivationWavesApi } from "@/lib/admin-activation-waves-api";
 import {
   MemoryTokenStorage,
+  attachPageCacheGuard,
   createAdminAnalyticsApi,
   createAdminPlatformConfigApi,
   createAdminActivityApi,
@@ -24,6 +25,8 @@ import {
   createScanApi,
   getWebApiBaseUrl,
   humanizeAuthFailure,
+  isLogoutUnconfirmedError,
+  isSessionSupersededError,
   type AdminActivationWavesApi,
   type AdminAnalyticsApi,
   type AdminPlatformConfigApi,
@@ -52,10 +55,20 @@ import {
   type ReactNode,
 } from "react";
 
+import { SessionGuardLayer } from "@/components/auth/session-guard-layer";
+
+import { reloadPage } from "./reload-page";
+import { useAccountSwitchGuard } from "./use-account-switch-guard";
+
 interface AuthContextValue {
   user: AuthUser | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  /**
+   * AUTH-REFRESH-TIMEOUT-01 (D7) — écran sûr affiché (client verrouillé : compte non confirmé ou
+   * changé). Aucune navigation automatique ne doit alors conclure « déconnecté ».
+   */
+  sessionBlocked: boolean;
   error: string | null;
   partnerLeadsApi: PartnerLeadsApi;
   partnerOffersAdminApi: PartnerOffersAdminApi;
@@ -88,6 +101,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const storage = useMemo(() => new MemoryTokenStorage(), []);
   const apiBaseUrl = getWebApiBaseUrl();
+  const accountSwitch = useAccountSwitchGuard();
+  const { onAccountChanged, onSessionUnverified } = accountSwitch.callbacks;
+  const { releaseAfterExplicitTransition } = accountSwitch;
 
   const client = useMemo(
     () =>
@@ -95,9 +111,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         apiBaseUrl,
         platform: "admin",
         storage,
-        onSessionCleared: () => setUser(null),
+        // AUTH-REFRESH-ACCOUNT-SWITCH-01 : activation explicite (P-2, D-B9).
+        accountSwitchProtection: true,
+        onAccountChanged,
+        onSessionUnverified,
+        onSessionCleared: (reason) => {
+          setUser(null);
+          // D10 : seule une déconnexion explicite terminée lève le verrou du fournisseur — jamais
+          // le simple fait que `user` vaille null (session indéterminée).
+          if (reason === "explicit") {
+            releaseAfterExplicitTransition();
+          }
+        },
       }),
-    [storage, apiBaseUrl],
+    [storage, apiBaseUrl, onAccountChanged, onSessionUnverified, releaseAfterExplicitTransition],
+  );
+
+  // Cache arrière / avant (D-B6, P-1) : tout le contenu masqué avant la mise en cache, démasqué
+  // seulement après vérification « même compte ».
+  useEffect(
+    () =>
+      attachPageCacheGuard({
+        target: window,
+        root: document.documentElement,
+        client,
+        onVerified: async () => {
+          setUser(await client.me());
+        },
+        // E2 : aucune session avant la suspension ET refus explicite du serveur.
+        onNoSession: () => setUser(null),
+        // Masque maintenu : session vérifiée → rechargement ; sinon → état sûr.
+        onRestoreFailed: () => {
+          if (client.hasVerifiedSession()) {
+            reloadPage();
+            return;
+          }
+          onSessionUnverified();
+        },
+      }),
+    [client, onSessionUnverified],
   );
 
   const partnerLeadsApi = useMemo(
@@ -193,8 +245,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled) {
           setUser(me);
         }
-      } catch {
-        if (!cancelled) {
+      } catch (error) {
+        // Démarrage rendu caduc par une connexion explicite : ne pas effacer la nouvelle session.
+        if (!cancelled && !isSessionSupersededError(error)) {
           setUser(null);
         }
       } finally {
@@ -215,16 +268,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       try {
         const response = await client.login(payload);
         setUser(response.user);
+        // D10 : nouveau compte établi dans le même lot de rendu, démasquage après commit.
+        releaseAfterExplicitTransition();
       } catch (err) {
         setError(humanizeAuthFailure(err, "Connexion impossible."));
       }
     },
-    [client],
+    [client, releaseAfterExplicitTransition],
   );
 
   const logout = useCallback(async () => {
     setError(null);
-    await client.logout();
+    try {
+      await client.logout();
+    } catch (error) {
+      // Connexion survenue pendant `/logout` : la nouvelle session reste intacte.
+      if (isSessionSupersededError(error)) {
+        return;
+      }
+      // Déconnecté localement, état serveur non confirmé : on le dit, sans rien affirmer de plus.
+      if (isLogoutUnconfirmedError(error)) {
+        setUser(null);
+        setError(error.message);
+        return;
+      }
+      throw error;
+    }
     setUser(null);
   }, [client]);
 
@@ -235,6 +304,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user,
       isLoading,
       isAuthenticated: user !== null,
+      sessionBlocked: accountSwitch.blocked,
       error,
       partnerLeadsApi,
       partnerOffersAdminApi,
@@ -283,10 +353,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       login,
       logout,
       clearError,
+      accountSwitch.blocked,
     ],
   );
 
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+  return (
+    <AuthContext.Provider value={value}>
+      {children}
+      <SessionGuardLayer
+        blocked={accountSwitch.blocked}
+        noticeVisible={accountSwitch.noticeVisible}
+        onDismissNotice={accountSwitch.dismissNotice}
+      />
+    </AuthContext.Provider>
+  );
 }
 
 export function useAuth(): AuthContextValue {

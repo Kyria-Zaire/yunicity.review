@@ -36,12 +36,12 @@ export function buildPartnersQuery(params: PartnerListParams): string {
 
 export class PartnersApi extends ApiClientBase {
   listPartners(params: PartnerListParams): Promise<PartnerListResponse> {
-    return this.getJson<PartnerListResponse>(`/partners${buildPartnersQuery(params)}`);
+    return this.getPublicJson<PartnerListResponse>(`/partners${buildPartnersQuery(params)}`);
   }
 
   getPartner(slug: string, city: string): Promise<PartnerPublic> {
     const search = new URLSearchParams({ city });
-    return this.getJson<PartnerPublic>(`/partners/${slug}?${search.toString()}`);
+    return this.getPublicJson<PartnerPublic>(`/partners/${slug}?${search.toString()}`);
   }
 
   listPartnerOffers(
@@ -56,7 +56,7 @@ export class PartnersApi extends ApiClientBase {
     if (params.offset !== undefined) {
       search.set("offset", String(params.offset));
     }
-    return this.getJson<PartnerOfferPublicListResponse>(
+    return this.getPublicJson<PartnerOfferPublicListResponse>(
       `/partners/${encodeURIComponent(slug)}/offers?${search.toString()}`,
     );
   }
@@ -76,7 +76,7 @@ export class PartnersApi extends ApiClientBase {
       search.set("offset", String(params.offset));
     }
     const qs = search.toString();
-    return this.getJson<PartnerCreatorContentPublicListResponse>(
+    return this.getPublicJson<PartnerCreatorContentPublicListResponse>(
       `/partners/${encodeURIComponent(slug)}/creator-content${qs ? `?${qs}` : ""}`,
     );
   }
@@ -96,7 +96,7 @@ export class PartnersApi extends ApiClientBase {
       search.set("offset", String(params.offset));
     }
     const qs = search.toString();
-    return this.getJson<LocalEventListResponse>(
+    return this.getPublicJson<LocalEventListResponse>(
       `/partners/${encodeURIComponent(slug)}/events${qs ? `?${qs}` : ""}`,
     );
   }

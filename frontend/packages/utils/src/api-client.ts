@@ -18,11 +18,26 @@ export class ApiClientBase {
     return this.readJson<T>(response);
   }
 
-  protected async postJson<T>(segment: string, body: unknown): Promise<T> {
+  /**
+   * AUTH-REFRESH-ACCOUNT-SWITCH-01 (E1) — GET explicitement public : réservé aux routes dont le
+   * contrat serveur confirme l'absence d'authentification ET de personnalisation (inventaire
+   * `INVENTAIRE-E1-skipAuth.md`). Jamais pour une route à authentification optionnelle.
+   */
+  protected async getPublicJson<T>(segment: string): Promise<T> {
+    const response = await this.client.fetchPublic(this.apiPath(segment), { method: "GET" });
+    return this.readJson<T>(response);
+  }
+
+  protected async postJson<T>(
+    segment: string,
+    body: unknown,
+    init: Pick<RequestInit, "signal"> = {},
+  ): Promise<T> {
     const response = await this.client.fetch(this.apiPath(segment), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+      signal: init.signal,
     });
     return this.readJson<T>(response);
   }
@@ -72,10 +87,15 @@ export class ApiClientBase {
     return (await response.json()) as T;
   }
 
-  protected async postFormData<T>(segment: string, body: FormData): Promise<T> {
+  protected async postFormData<T>(
+    segment: string,
+    body: FormData,
+    init: Pick<RequestInit, "signal"> = {},
+  ): Promise<T> {
     const response = await this.client.fetch(this.apiPath(segment), {
       method: "POST",
       body,
+      ...init,
     });
     return this.readJson<T>(response);
   }

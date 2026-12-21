@@ -40,6 +40,10 @@ export function buildCulturalPlacesQuery(params: {
   return `?${search.toString()}`;
 }
 
+function mapCulturalPlacesSegment(params: MapCulturalPlacesListParams): string {
+  return `/map/cultural-places${buildMapCulturalPlacesQuery(params)}`;
+}
+
 export function buildMapCulturalPlacesQuery(params: MapCulturalPlacesListParams): string {
   const search = new URLSearchParams();
   search.set("lat_min", String(params.lat_min));
@@ -67,25 +71,31 @@ export class CulturalPlacesApi extends ApiClientBase {
     limit?: number;
     offset?: number;
   }): Promise<CulturalPlaceListResponse> {
-    return this.getJson<CulturalPlaceListResponse>(
+    return this.getPublicJson<CulturalPlaceListResponse>(
       `/cultural-places${buildCulturalPlacesQuery(params)}`,
     );
   }
 
   getPlacesStats(city: string): Promise<CulturalPlaceStatsResponse> {
     const search = new URLSearchParams({ city });
-    return this.getJson<CulturalPlaceStatsResponse>(`/cultural-places/stats?${search.toString()}`);
+    return this.getPublicJson<CulturalPlaceStatsResponse>(`/cultural-places/stats?${search.toString()}`);
   }
 
   getPlace(slug: string, city: string): Promise<CulturalPlaceDetail> {
     const search = new URLSearchParams({ city });
-    return this.getJson<CulturalPlaceDetail>(`/cultural-places/${slug}?${search.toString()}`);
+    return this.getPublicJson<CulturalPlaceDetail>(`/cultural-places/${slug}?${search.toString()}`);
   }
 
   listMapPlaces(params: MapCulturalPlacesListParams): Promise<MapCulturalPlaceListResponse> {
-    return this.getJson<MapCulturalPlaceListResponse>(
-      `/map/cultural-places${buildMapCulturalPlacesQuery(params)}`,
-    );
+    return this.getJson<MapCulturalPlaceListResponse>(mapCulturalPlacesSegment(params));
+  }
+
+  /**
+   * AUTH-REFRESH-ACCOUNT-SWITCH-01 — `GET /map/cultural-places` (authentification OPTIONNELLE) en
+   * voie publique explicite, pour un visiteur CONFIRMÉ par le fournisseur seulement.
+   */
+  listMapPlacesPublic(params: MapCulturalPlacesListParams): Promise<MapCulturalPlaceListResponse> {
+    return this.getPublicJson<MapCulturalPlaceListResponse>(mapCulturalPlacesSegment(params));
   }
 }
 
