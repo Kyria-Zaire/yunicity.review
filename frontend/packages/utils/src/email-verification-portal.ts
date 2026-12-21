@@ -50,6 +50,11 @@ export type EmailVerificationView = {
   canResend: boolean;
   /** Un compte confirmé, ou déjà confirmé, mène à la connexion. */
   showLoginCta: boolean;
+  /**
+   * Après une inscription : accès « Se connecter » et « Mot de passe oublié » pour qui avait déjà
+   * un compte, puisqu'aucun e-mail ne lui est envoyé (AUTH-REGISTER-ENUMERATION-01).
+   */
+  showExistingAccountLinks: boolean;
 };
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -96,6 +101,7 @@ export function buildEmailVerificationView(
         body: VERIFY_EMAIL_CHECKING_BODY,
         canResend: false,
         showLoginCta: false,
+        showExistingAccountLinks: false,
       };
     case "verified":
       return {
@@ -104,6 +110,7 @@ export function buildEmailVerificationView(
         body: VERIFY_EMAIL_SUCCESS_BODY,
         canResend: false,
         showLoginCta: true,
+        showExistingAccountLinks: false,
       };
     case "invalid":
       return {
@@ -112,6 +119,7 @@ export function buildEmailVerificationView(
         body: VERIFY_EMAIL_INVALID_BODY,
         canResend: true,
         showLoginCta: false,
+        showExistingAccountLinks: false,
       };
     case "expired":
       return {
@@ -120,6 +128,7 @@ export function buildEmailVerificationView(
         body: VERIFY_EMAIL_EXPIRED_BODY,
         canResend: true,
         showLoginCta: false,
+        showExistingAccountLinks: false,
       };
     case "already_used":
       return {
@@ -130,6 +139,7 @@ export function buildEmailVerificationView(
         // la connexion est la sortie la plus probable, le renvoi reste offert.
         canResend: true,
         showLoginCta: true,
+        showExistingAccountLinks: false,
       };
     case "replaced":
       return {
@@ -140,6 +150,7 @@ export function buildEmailVerificationView(
         // reste manuel, via le formulaire.
         canResend: true,
         showLoginCta: false,
+        showExistingAccountLinks: false,
       };
     case "failed":
       return {
@@ -148,6 +159,7 @@ export function buildEmailVerificationView(
         body: VERIFY_EMAIL_FAILURE_BODY,
         canResend: true,
         showLoginCta: false,
+        showExistingAccountLinks: false,
       };
     case "pending":
     default:
@@ -157,6 +169,7 @@ export function buildEmailVerificationView(
         body: VERIFY_EMAIL_PENDING_BODY,
         canResend: true,
         showLoginCta: false,
+        showExistingAccountLinks: true,
       };
   }
 }

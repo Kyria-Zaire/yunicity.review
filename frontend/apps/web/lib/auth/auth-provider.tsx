@@ -290,7 +290,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // Aucun jeton n'a ete emis : renseigner `user` ici rendrait
           // `isAuthenticated` vrai sans session, et toute requete authentifiee
           // echouerait ensuite en 401.
-          rememberPendingVerificationEmail(response.user.email);
+          // L'adresse vient du FORMULAIRE, jamais de la reponse : la reponse uniforme
+          // ne porte plus `user` (AUTH-REGISTER-ENUMERATION-01), et une API anterieure
+          // qui le renverrait encore ne doit pas etre lue.
+          rememberPendingVerificationEmail(payload.email.trim());
           return { status: "verification_required" };
         }
         try {

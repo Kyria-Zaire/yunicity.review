@@ -108,10 +108,13 @@ export interface ResetPasswordResponse {
  * Renvoyée en 202 par le backend, et uniquement pour les comptes soumis à
  * `EMAIL_VERIFICATION_ENFORCED_FROM`. `verification_required` en discrimine le
  * type sans dépendre du code HTTP côté client.
+ *
+ * AUTH-REGISTER-ENUMERATION-01 : réponse publique uniforme, identique que l'adresse soit libre
+ * ou déjà inscrite. Elle ne porte plus `user` : un client ne doit lire ni `user` ni un indicateur
+ * d'envoi, même si une API antérieure les renvoie encore pendant la transition.
  */
 export interface RegistrationPendingResponse {
   message: string;
-  user: AuthUser;
   verification_required: true;
 }
 

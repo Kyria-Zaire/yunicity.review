@@ -53,6 +53,19 @@ describe("VerifyEmailScreen — arrivée sans jeton", () => {
     expect(clientMock.verifyEmail).not.toHaveBeenCalled();
   });
 
+  it("après une inscription : texte conditionnel et trois accès, sans affirmer d'envoi", async () => {
+    render(<VerifyEmailScreen />);
+
+    await screen.findByText(/Si cette adresse n'avait pas encore de compte Yunicity/i);
+    expect(screen.queryByText(/Nous venons de vous envoyer/i)).toBeNull();
+    expect(screen.getByRole("button", { name: /Recevoir un nouveau lien/i })).toBeTruthy();
+    expect(screen.getByText(/Vous avez déjà un compte/i)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Se connecter" }).getAttribute("href")).toBe("/login");
+    expect(screen.getByRole("link", { name: "Mot de passe oublié" }).getAttribute("href")).toBe(
+      "/login/forgot-password",
+    );
+  });
+
   it("pré-remplit l'adresse mémorisée à l'inscription", async () => {
     window.sessionStorage.setItem("yunicity.pending-verification-email", "citoyen@exemple.fr");
 

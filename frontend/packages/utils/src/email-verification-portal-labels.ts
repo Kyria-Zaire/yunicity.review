@@ -9,10 +9,18 @@ export const VERIFY_EMAIL_SUCCESS_BODY =
   "Votre adresse e-mail est confirmée.\nVous pouvez maintenant vous connecter.";
 export const VERIFY_EMAIL_LOGIN_CTA = "Se connecter";
 
-/** État post-inscription : le compte existe, le lien vient de partir. */
+/**
+ * État post-inscription (AUTH-REGISTER-ENUMERATION-01).
+ *
+ * La réponse d'inscription est identique que l'adresse soit libre ou déjà inscrite, et l'e-mail a
+ * pu ne pas partir (budget, fournisseur). Le texte est donc CONDITIONNEL et n'affirme aucun envoi.
+ */
 export const VERIFY_EMAIL_PENDING_TITLE = "Vérifiez votre boîte de réception";
 export const VERIFY_EMAIL_PENDING_BODY =
-  "Nous venons de vous envoyer un lien de confirmation. Ouvrez-le pour activer votre compte.";
+  "Si cette adresse n'avait pas encore de compte Yunicity, nous essayons d'y envoyer un lien de confirmation. Il peut mettre quelques minutes à arriver.";
+/** Accès offerts à qui avait déjà un compte : aucun e-mail ne lui est envoyé. */
+export const VERIFY_EMAIL_EXISTING_ACCOUNT_PROMPT = "Vous avez déjà un compte ?";
+export const VERIFY_EMAIL_FORGOT_PASSWORD_LINK = "Mot de passe oublié";
 export const VERIFY_EMAIL_PENDING_HINT =
   "Rien reçu au bout de quelques minutes ? Pensez à regarder dans les indésirables.";
 

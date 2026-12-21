@@ -4,6 +4,8 @@ import { YunicityLogo } from "@/components/brand";
 import { VerifyEmailResendForm } from "@/components/login/verify-email-resend-form";
 import {
   MemoryTokenStorage,
+  VERIFY_EMAIL_EXISTING_ACCOUNT_PROMPT,
+  VERIFY_EMAIL_FORGOT_PASSWORD_LINK,
   VERIFY_EMAIL_LOGIN_CTA,
   VERIFY_EMAIL_LOGIN_LINK,
   VERIFY_EMAIL_PENDING_HINT,
@@ -180,11 +182,29 @@ function VerifyEmailScreenInner() {
           />
         ) : null}
 
-        <div className="mt-6 text-center">
-          <Link href="/login" className="text-sm font-semibold text-yunicity-primary hover:underline">
-            {VERIFY_EMAIL_LOGIN_LINK}
-          </Link>
-        </div>
+        {view.showExistingAccountLinks ? (
+          // Qui avait déjà un compte ne reçoit aucun e-mail (AUTH-REGISTER-ENUMERATION-01) :
+          // l'écran lui offre ses deux sorties, sans révéler laquelle s'applique.
+          <p className="mt-6 text-center text-sm text-neutral-600">
+            {VERIFY_EMAIL_EXISTING_ACCOUNT_PROMPT}{" "}
+            <Link href="/login" className="font-semibold text-yunicity-primary hover:underline">
+              {VERIFY_EMAIL_LOGIN_CTA}
+            </Link>
+            <span aria-hidden> · </span>
+            <Link
+              href="/login/forgot-password"
+              className="font-semibold text-yunicity-primary hover:underline"
+            >
+              {VERIFY_EMAIL_FORGOT_PASSWORD_LINK}
+            </Link>
+          </p>
+        ) : (
+          <div className="mt-6 text-center">
+            <Link href="/login" className="text-sm font-semibold text-yunicity-primary hover:underline">
+              {VERIFY_EMAIL_LOGIN_LINK}
+            </Link>
+          </div>
+        )}
       </div>
     </main>
   );

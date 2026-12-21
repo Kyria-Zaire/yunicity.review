@@ -90,6 +90,33 @@ describe("buildEmailVerificationView", () => {
     expect(`${view.title} ${view.body}`).not.toMatch(/envoy|reçu|boîte de réception/i);
   });
 
+  // AUTH-REGISTER-ENUMERATION-01 : après une inscription, la réponse est la même que
+  // l'adresse soit libre ou déjà inscrite, et l'e-mail a pu ne pas partir. L'écran
+  // d'attente ne doit donc rien affirmer.
+  it("n'affirme aucun envoi après une inscription, et reste conditionnel", () => {
+    const view = buildEmailVerificationView("pending");
+    expect(view.body).not.toMatch(/venons de vous envoyer|a été envoyé|vous a envoyé/i);
+    expect(view.body).toBe(
+      "Si cette adresse n'avait pas encore de compte Yunicity, nous essayons d'y envoyer un lien de confirmation. Il peut mettre quelques minutes à arriver.",
+    );
+  });
+
+  it("propose « Se connecter » et « Mot de passe oublié » seulement après une inscription", () => {
+    expect(buildEmailVerificationView("pending").showExistingAccountLinks).toBe(true);
+    expect(buildEmailVerificationView("pending").canResend).toBe(true);
+    for (const status of [
+      "checking",
+      "verified",
+      "invalid",
+      "expired",
+      "already_used",
+      "replaced",
+      "failed",
+    ] as const) {
+      expect(buildEmailVerificationView(status).showExistingAccountLinks).toBe(false);
+    }
+  });
+
   it("donne un titre et un corps non vides à chaque état", () => {
     const statuses = [
       "pending",
