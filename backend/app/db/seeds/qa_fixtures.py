@@ -25,7 +25,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
@@ -51,6 +51,7 @@ from app.core.passport_constants import (
 from app.core.security import hash_password
 from app.core.social_notification_constants import SocialNotificationType
 from app.core.tribe_constants import TribeCategory, TribeMemberRole, TribeVisibility
+from app.db.event_interest_barrier import AUTHORIZE_WRITES_SQL
 from app.db.seeds.passport_tiers import seed_passport_tiers
 from app.db.seeds.qa_video_media import (
     QA_LANDSCAPE_SPEC,
@@ -907,6 +908,9 @@ async def seed_qa_fixtures(
     await session.flush()
     counts["events"] = created_events
 
+    # Direct write, outside the interest commands: the barrier (20261223_0071) refuses it
+    # without this marker, which is limited to the current transaction.
+    await session.execute(text(AUTHORIZE_WRITES_SQL))
     created_interest = await _get_or_add(
         session,
         EventInterest,

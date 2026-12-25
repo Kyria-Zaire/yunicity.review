@@ -1,7 +1,7 @@
-"""PRD-EVENT-INTEREST-01 (P3, option A) — candidate write barrier, B1…B17.
+"""PRD-EVENT-INTEREST-01 (P3, option A) — write barrier, B1…B17.
 
-The barrier is NOT part of the deployed migrations: these tests install it on the
-disposable database through the held revision ``20261223_0071``.
+The migrated schema already has the barrier (``20261223_0071``). ``clean_barrier`` starts
+from the schema before it, so that the installation itself is what is under test.
 
 Scope of the role tests: roles created here, on a local PostgreSQL. The rights of the
 Preview database account are UNKNOWN and nothing below says anything about them.
@@ -69,11 +69,11 @@ async def _state() -> barrier.BarrierState:
 
 async def _install() -> None:
     """The real path: Alembic, its lock, its transaction (own thread and event loop)."""
-    await asyncio.to_thread(command.upgrade, alembic_config(with_held_revisions=True), WITH)
+    await asyncio.to_thread(command.upgrade, alembic_config(), WITH)
 
 
 async def _uninstall() -> None:
-    await asyncio.to_thread(command.downgrade, alembic_config(with_held_revisions=True), WITHOUT)
+    await asyncio.to_thread(command.downgrade, alembic_config(), WITHOUT)
 
 
 async def _version() -> str:
@@ -86,16 +86,8 @@ async def _assert_nothing_installed() -> None:
 
 
 @pytest.fixture
-async def clean_barrier(new_interest: NewInterest) -> AsyncIterator[None]:
-    """No barrier before, none after, whatever the test did."""
+async def clean_barrier(new_interest: NewInterest, without_barrier: None) -> None:
     await _assert_nothing_installed()
-    yield
-    async with _engine_connection() as connection:
-        await connection.run_sync(barrier.uninstall_barrier)
-        await connection.execute(
-            text("UPDATE alembic_version SET version_num = :v"), {"v": WITHOUT}
-        )
-        await connection.commit()
 
 
 @pytest.fixture
@@ -381,7 +373,7 @@ def install(connection):
     print("created", flush=True)
     time.sleep(120)
 barrier.install_barrier = install
-command.upgrade(alembic_config(with_held_revisions=True), "20261223_0071")
+command.upgrade(alembic_config(), "20261223_0071")
 """
 
 

@@ -1,19 +1,16 @@
-"""HELD — event_interests write barrier (PRD-EVENT-INTEREST-01, P3 option A)
+"""event_interests write barrier (PRD-EVENT-INTEREST-01, P3 option A)
 
 Revision ID: 20261223_0071
 Revises: 20261223_0070
 
-NOT DEPLOYED. This directory is outside ``version_locations``: ``alembic upgrade head``
-does not see this file, and only the tests load it. P3 is a candidate, not a decision.
-
-Before moving it to ``alembic/versions/``, as a delivery of its own:
+A DELIVERY OF ITS OWN: deployments run ``alembic upgrade head``, so delivering this file
+installs the barrier. Before that:
 
 1. the historical ``POST`` is closed and served as such;
-2. the rights of the real database account have been read (unknown to this day);
-3. direct writers are adapted: ``app/db/seeds/qa_fixtures.py`` and
-   ``tests/test_admin_local_events_api.py``;
-4. explicit GO.
+2. the rights of the real database account have been read;
+3. explicit GO.
 
+From then on an image without this file cannot start: the fallback image must contain it.
 Fails after ``INSTALL_LOCK_TIMEOUT_MS`` without leaving anything behind.
 """
 

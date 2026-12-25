@@ -346,7 +346,10 @@ async def test_existing_readers_see_the_commands(
 
 
 async def test_no_log_line_names_the_event(
-    new_interest: NewInterest, set_flags: SetFlags, caplog: pytest.LogCaptureFixture
+    new_interest: NewInterest,
+    set_flags: SetFlags,
+    without_barrier: None,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     """PRD §7: every line already carries the account; the event must not join it."""
     api = await new_interest()

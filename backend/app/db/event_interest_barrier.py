@@ -1,8 +1,8 @@
-"""Candidate write barrier on ``event_interests`` (PRD-EVENT-INTEREST-01, P3 option A).
+"""Write barrier on ``event_interests`` (PRD-EVENT-INTEREST-01, P3 option A).
 
 A trigger refuses every write made outside the ``PUT``/``DELETE`` commands, including the
-``POST`` of an instance that knows nothing about the new protocol. Nothing installs it
-automatically: see ``alembic/held/``.
+``POST`` of an instance that knows nothing about the new protocol. Revision
+``20261223_0071`` installs it.
 
 - Commands set a marker limited to their transaction. It is a convention, not a secret:
   the barrier stops old code and accidents, not a privileged or malicious account.

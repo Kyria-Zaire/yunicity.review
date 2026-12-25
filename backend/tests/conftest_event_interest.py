@@ -21,7 +21,8 @@ from alembic.config import Config
 from app.core.config import get_settings
 from app.core.local_event_constants import LocalEventModerationStatus
 from app.core.security import create_access_token
-from app.db.session import dispose_db, get_session_factory, init_db
+from app.db import event_interest_barrier
+from app.db.session import dispose_db, get_engine, get_session_factory, init_db
 from app.integrations.redis import close_redis, get_redis_client, init_redis
 from app.main import create_app
 from app.models.local_event import LocalEvent
@@ -39,14 +40,9 @@ _TEST_JWT_SECRET = "test-secret-key-at-least-32-characters-long!!"
 SetFlags = Callable[..., None]
 
 
-def alembic_config(*, with_held_revisions: bool = False) -> Config:
-    """``with_held_revisions`` adds the revisions a normal ``upgrade head`` never sees."""
+def alembic_config() -> Config:
     cfg = Config(str(BACKEND_ROOT / "alembic.ini"))
-    scripts = BACKEND_ROOT / "alembic"
-    cfg.set_main_option("script_location", str(scripts))
-    if with_held_revisions:
-        cfg.set_main_option("path_separator", "newline")
-        cfg.set_main_option("version_locations", f"{scripts / 'versions'}\n{scripts / 'held'}")
+    cfg.set_main_option("script_location", str(BACKEND_ROOT / "alembic"))
     return cfg
 
 
@@ -237,6 +233,37 @@ async def interest_client(
         yield client
     await close_redis()
     await dispose_db()
+
+
+async def _set_barrier(*, installed: bool) -> None:
+    engine = get_engine()
+    assert engine is not None
+    async with engine.begin() as connection:
+        await connection.run_sync(event_interest_barrier.uninstall_barrier)
+        if installed:
+            await connection.run_sync(event_interest_barrier.install_barrier)
+        await connection.execute(
+            text("UPDATE alembic_version SET version_num = :v"),
+            {"v": "20261223_0071" if installed else "20261223_0070"},
+        )
+
+
+@pytest.fixture
+async def without_barrier(interest_client: AsyncClient) -> AsyncIterator[None]:
+    """The schema as it was before ``20261223_0071``, whatever the test then does."""
+    await _set_barrier(installed=False)
+    yield
+    await _set_barrier(installed=True)
+
+
+@pytest.fixture
+def open_historical_toggle(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """For tests that only use the retired ``POST`` to create interests, on a schema
+    built without migrations and therefore without the barrier."""
+    monkeypatch.setenv("EVENT_INTEREST_TOGGLE_CLOSED", "false")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
 
 
 NewInterest = Callable[..., Awaitable[InterestApi]]

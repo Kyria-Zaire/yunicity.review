@@ -116,7 +116,7 @@ async def test_second_command_starts_the_pair_when_the_first_fails(
 
 
 async def test_simultaneous_posts_run_one_after_the_other(
-    new_interest: NewInterest, set_flags: SetFlags
+    new_interest: NewInterest, set_flags: SetFlags, without_barrier: None
 ) -> None:
     """T9."""
     api = await new_interest()

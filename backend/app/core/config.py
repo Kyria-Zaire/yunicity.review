@@ -195,11 +195,10 @@ class Settings(BaseSettings):
     event_interest_commands_enabled: bool = Field(
         default=False, alias="EVENT_INTEREST_COMMANDS_ENABLED"
     )
-    #: Ferme le POST historique, reglage INDEPENDANT du precedent.
-    # TODO(debt): defaut transitoire OUVERT, pour qu'un deploiement ne retire rien aux
-    # clients existants. La livraison qui ferme le POST doit inverser ce defaut : une
-    # variable oubliee ne doit plus pouvoir le rouvrir (PRD-EVENT-INTEREST-01, N5).
-    event_interest_toggle_closed: bool = Field(default=False, alias="EVENT_INTEREST_TOGGLE_CLOSED")
+    #: Ferme le POST historique, reglage INDEPENDANT du precedent. Ferme par defaut
+    #: depuis 20261223_0071 : une variable oubliee ne le rouvre pas (N5), et la barriere
+    #: refuse de toute facon ses ecritures.
+    event_interest_toggle_closed: bool = Field(default=True, alias="EVENT_INTEREST_TOGGLE_CLOSED")
     #: Validation de presence par agent affecte (PASSPORT-PRESENCE-01, B11).
     #: FAIL-CLOSED : absente ou fausse, tout le domaine repond 404 (participant,
     #: agent et staff) sans lecture ni ecriture. Activation Preview uniquement

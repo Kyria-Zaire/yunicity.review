@@ -7,8 +7,8 @@ redeviennent valables et RIEN ne le détecte.
 
 Ordre : fermer les commandes (EVENT_INTEREST_COMMANDS_ENABLED=false) et le POST ;
 vérifier qu'aucune transaction d'intérêt n'est ouverte ; restaurer ; lancer ce script ;
-contrôler la barrière si elle est installée ; demander un GO avant de rouvrir. Le script
-ne voit pas la configuration du serveur : il ne vérifie PAS que les commandes sont fermées.
+lancer scripts/check_event_interest_reopening.py, commandes toujours fermées ; demander un
+GO avant de rouvrir. Ce script-ci ne vérifie PAS que les commandes sont fermées.
 
 Simulation par défaut. L'écriture exige la base et la génération relevées par la simulation :
 

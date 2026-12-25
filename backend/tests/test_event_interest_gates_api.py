@@ -1,7 +1,7 @@
 """PRD-EVENT-INTEREST-01 — switches, historical ``POST`` and rate limits.
 
-The two switches are independent (D10). Absent, they describe today's behaviour: commands
-closed, ``POST`` open.
+The two switches are independent (D10). Absent, nothing can be written: commands closed,
+``POST`` closed. Tests of an open ``POST`` run on the schema before the barrier.
 """
 
 from __future__ import annotations
@@ -47,15 +47,15 @@ async def _all_commands(api: InterestApi, revision: int = 0) -> list[Response]:
 
 
 @pytest.mark.unit
-def test_switches_default_to_the_current_behaviour(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_switches_default_to_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EVENT_INTEREST_COMMANDS_ENABLED", raising=False)
     monkeypatch.delenv("EVENT_INTEREST_TOGGLE_CLOSED", raising=False)
     settings = Settings(_env_file=None)
     assert settings.event_interest_commands_enabled is False
-    assert settings.event_interest_toggle_closed is False
+    assert settings.event_interest_toggle_closed is True
 
 
-async def test_unset_switches_keep_commands_closed_and_post_open(
+async def test_unset_switches_let_nothing_be_written(
     new_interest: NewInterest, set_flags: SetFlags
 ) -> None:
     api = await new_interest()
@@ -63,8 +63,8 @@ async def test_unset_switches_keep_commands_closed_and_post_open(
     for response in await _all_commands(api):
         assert _refusal(response) == (503, "EVENT_INTEREST_NOT_ENABLED")
         assert response.headers["cache-control"] == NO_STORE
+    assert _refusal(await api.post()) == (405, "EVENT_INTEREST_TOGGLE_RETIRED")
     assert await api.stored() == Stored(False, None)
-    assert (await api.post()).status_code == 200
 
 
 async def test_closed_commands_answer_before_session_quota_and_database(
@@ -80,7 +80,7 @@ async def test_closed_commands_answer_before_session_quota_and_database(
 
 
 async def test_missing_generation_keeps_commands_closed_but_not_the_post(
-    new_interest: NewInterest, set_flags: SetFlags
+    new_interest: NewInterest, set_flags: SetFlags, without_barrier: None
 ) -> None:
     api = await new_interest()
     set_flags(commands=True, toggle_closed=False)
@@ -101,7 +101,7 @@ async def test_missing_generation_keeps_commands_closed_but_not_the_post(
 
 
 async def test_open_post_keeps_its_exact_contract_and_advances_the_revision(
-    new_interest: NewInterest, set_flags: SetFlags
+    new_interest: NewInterest, set_flags: SetFlags, without_barrier: None
 ) -> None:
     """T22 and R3."""
     api = await new_interest()
@@ -122,7 +122,7 @@ async def test_open_post_keeps_its_exact_contract_and_advances_the_revision(
 
 
 async def test_post_works_on_an_interest_older_than_the_revisions(
-    new_interest: NewInterest, set_flags: SetFlags
+    new_interest: NewInterest, set_flags: SetFlags, without_barrier: None
 ) -> None:
     api = await new_interest()
     set_flags(commands=True, toggle_closed=False)
@@ -139,7 +139,7 @@ async def test_post_works_on_an_interest_older_than_the_revisions(
 
 
 async def test_post_between_a_read_and_a_put_invalidates_the_put(
-    new_interest: NewInterest, set_flags: SetFlags
+    new_interest: NewInterest, set_flags: SetFlags, without_barrier: None
 ) -> None:
     """T10."""
     api = await new_interest()
@@ -151,7 +151,7 @@ async def test_post_between_a_read_and_a_put_invalidates_the_put(
 
 
 async def test_known_limit_a_late_open_post_still_inverts(
-    new_interest: NewInterest, set_flags: SetFlags
+    new_interest: NewInterest, set_flags: SetFlags, without_barrier: None
 ) -> None:
     """T11: the documented limit that makes closing the ``POST`` mandatory (D7)."""
     api = await new_interest()
@@ -225,6 +225,7 @@ async def test_without_a_limiter_only_the_commands_are_refused(
     new_interest: NewInterest,
     set_flags: SetFlags,
     interest_client: AsyncClient,
+    without_barrier: None,
     redis_state: str,
 ) -> None:
     api = await new_interest()

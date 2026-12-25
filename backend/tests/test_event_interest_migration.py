@@ -1,4 +1,4 @@
-"""PRD-EVENT-INTEREST-01 — 20261223_0070: additive, replayable, never the barrier."""
+"""PRD-EVENT-INTEREST-01 — 20261223_0070 is additive and replayable; 0071 is the barrier."""
 
 from __future__ import annotations
 
@@ -130,18 +130,22 @@ def test_protocol_table_holds_a_single_row(migration_env: None) -> None:
             )
 
 
-def test_a_normal_upgrade_never_installs_the_barrier(migration_env: None) -> None:
-    """Deployments run ``alembic upgrade head``: the held revision must stay out of it."""
-    assert ScriptDirectory.from_config(alembic_config()).get_heads() == [REVISIONS]
-    held = ScriptDirectory.from_config(alembic_config(with_held_revisions=True))
-    assert held.get_heads() == [BARRIER]
+async def _version_and_barrier() -> tuple[str, bool, bool]:
+    engine = get_engine()
+    assert engine is not None
+    async with engine.connect() as connection:
+        state = await connection.run_sync(read_barrier_state)
+    version = await scalar("SELECT version_num FROM alembic_version")
+    return version, state.trigger_present, state.is_effective
+
+
+def test_a_normal_upgrade_installs_the_barrier_after_the_revisions(migration_env: None) -> None:
+    """Deployments run ``alembic upgrade head``: delivering this revision installs it."""
+    assert ScriptDirectory.from_config(alembic_config()).get_heads() == [BARRIER]
+    command.upgrade(alembic_config(), REVISIONS)
+    interest_id = _run(_seed_interest)
+    assert _run(_version_and_barrier) == (REVISIONS, False, False)
+
     command.upgrade(alembic_config(), "head")
-
-    async def _state() -> tuple[str, bool]:
-        engine = get_engine()
-        assert engine is not None
-        async with engine.connect() as connection:
-            state = await connection.run_sync(read_barrier_state)
-        return await scalar("SELECT version_num FROM alembic_version"), state.trigger_present
-
-    assert _run(_state) == (REVISIONS, False)
+    assert _run(_version_and_barrier) == (BARRIER, True, True)
+    assert _run(lambda: scalar("SELECT id FROM event_interests")) == interest_id
