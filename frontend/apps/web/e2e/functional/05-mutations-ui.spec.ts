@@ -25,10 +25,13 @@ test("intérêt événement via l'UI → requête réelle + état visuel + persi
   await expect(toggle).toBeVisible({ timeout: 15_000 });
 
   const [resp] = await Promise.all([
-    authedPage.waitForResponse((r) => r.url().includes(`/events/${future.id}/interest`)),
+    authedPage.waitForResponse(
+      (r) =>
+        r.url().includes(`/events/${future.id}/interest`) && ["PUT", "DELETE"].includes(r.request().method()),
+    ),
     toggle.click(),
   ]);
-  expect([200, 201]).toContain(resp.status());
+  expect(resp.status()).toBe(200);
   const nowInterested = Boolean((await resp.json()).interested);
   const expected = nowInterested ? SAVED : CTA;
 

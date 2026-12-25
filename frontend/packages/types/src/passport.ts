@@ -97,6 +97,29 @@ export interface PassportStampListResponse {
   total: number;
 }
 
+/**
+ * PASSPORT-HISTORY-REDEMPTIONS-01 — un avantage utilisé avec le Passport ACTIF.
+ * Quatre champs seulement ; titre et nom du partenaire sont les valeurs ACTUELLES.
+ */
+export interface PassportRedemptionHistoryItem {
+  id: string;
+  /** `null` si la ligne ne porte aucune date : aucune date de remplacement. */
+  redeemed_at: string | null;
+  offer_title: string;
+  partner_name: string;
+}
+
+/** Page de l'historique ; `next_cursor` vaut `null` sur la dernière page. Aucun total. */
+export interface PassportRedemptionHistoryResponse {
+  items: PassportRedemptionHistoryItem[];
+  next_cursor: string | null;
+}
+
+export interface PassportRedemptionHistoryParams {
+  limit?: number;
+  cursor?: string | null;
+}
+
 export interface PassportTierListResponse {
   items: PassportTier[];
 }

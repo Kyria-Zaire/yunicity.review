@@ -23,7 +23,11 @@ from tests.conftest_rbac import AuthenticatedUser, RbacUserFactory
 from tests.conftest_rbac import auth_header as rbac_auth_header
 from tests.test_partner_offer_moderation import _verified_org_owner
 
-pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.asyncio,
+    pytest.mark.usefixtures("open_historical_toggle"),
+]
 
 
 def _session_factory() -> async_sessionmaker[AsyncSession]:

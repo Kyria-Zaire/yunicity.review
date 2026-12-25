@@ -5,7 +5,9 @@ import {
   FeedCardWithDependencies,
   type FeedCardDependencies,
 } from "@/components/feed/feed-card";
+import { FeedMediaViewerHost } from "@/components/feed/feed-media-viewer-host";
 import { PUBLICATION_IMAGE_FIXTURE_DATA_URL } from "@/e2e/harness/publication-image-fixture";
+import { EventInterestStore } from "@/lib/events/event-interest-store";
 
 /**
  * Harnais des familles de publication (C3-FEED-UNIFIED-PUBLICATION-CARD-R2A-BIS).
@@ -176,10 +178,19 @@ const dependencies: FeedCardDependencies = {
   deleteComment: async (commentId) => {
     journal.push(`deleteComment:${commentId}`);
   },
-  toggleEventInterest: async (eventId) => {
-    journal.push(`toggleEventInterest:${eventId}`);
-    return { event_id: eventId, interested: true, interest_count: 1 };
-  },
+  eventInterest: new EventInterestStore({
+    read: async (eventId) => ({
+      kind: "state",
+      state: { event_id: eventId, interested: false, interest_count: 0, revision: 0, generation: "harness" },
+    }),
+    send: async ({ eventId, interested }) => {
+      journal.push(`eventInterest:${eventId}:${interested}`);
+      return {
+        kind: "applied",
+        state: { event_id: eventId, interested, interest_count: Number(interested), revision: 1, generation: "harness" },
+      };
+    },
+  }),
   currentUserId: LECTEUR_ID,
 };
 
@@ -199,5 +210,15 @@ createRoot(document.getElementById("yn-publication-root")!).render(
         />
       </div>
     ))}
+    {/*
+      Hote de la visionneuse, monte ICI comme `app/layout.tsx` le monte dans
+      l'application.
+
+      « Agrandir l'image » n'ouvre rien par lui-meme : il appelle
+      `openFeedMediaViewer()`, qui publie dans une session. C'est cet hote qui
+      s'y abonne et rend l'overlay. Sans lui, le clic publiait dans le vide, et
+      la spec cherchait un overlay qui n'avait jamais eu de quoi exister.
+    */}
+    <FeedMediaViewerHost />
   </div>,
 );

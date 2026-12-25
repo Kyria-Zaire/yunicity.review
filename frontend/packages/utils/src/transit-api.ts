@@ -24,7 +24,7 @@ export function buildTransitNearbyQuery(params: TransitNearbyParams): string {
 
 export class TransitApi extends ApiClientBase {
   getNearby(params: TransitNearbyParams): Promise<TransitNearbyResponse> {
-    return this.getJson<TransitNearbyResponse>(`/transit/nearby${buildTransitNearbyQuery(params)}`);
+    return this.getPublicJson<TransitNearbyResponse>(`/transit/nearby${buildTransitNearbyQuery(params)}`);
   }
 }
 

@@ -21,7 +21,7 @@ from app.core.local_event_constants import (
 from app.core.local_event_workflow import assert_event_transition_allowed
 from app.core.organization_constants import VerificationStatus
 from app.core.partner_constants import PUBLIC_PARTNER_STATUSES, PartnerStatus
-from app.models.local_event import EventInterest, LocalEvent
+from app.models.local_event import LocalEvent
 from app.models.organization import Organization
 from app.models.user import User
 from app.repositories.admin_local_event_repository import AdminLocalEventRepository
@@ -31,7 +31,6 @@ from app.repositories.partner_offer_repository import PartnerOfferRepository
 from app.repositories.partner_repository import PartnerRepository
 from app.schemas.admin_local_event import LocalEventAdminSummaryResponse
 from app.schemas.local_event import (
-    EventInterestToggleResponse,
     LocalEventCreateRequest,
     LocalEventListResponse,
     LocalEventManagementListResponse,
@@ -101,7 +100,7 @@ class LocalEventService:
         )
 
     async def get_public(self, event_id: uuid.UUID, user: User | None) -> LocalEventResponse:
-        event = await self._require_public_event(event_id)
+        event = await self.require_public_event(event_id)
         interested = False
         if user:
             row = await self._events.get_interest(user_id=user.id, event_id=event_id)
@@ -155,31 +154,6 @@ class LocalEventService:
             total=total,
             page=1,
             page_size=limit,
-        )
-
-    async def toggle_interest(self, user: User, event_id: uuid.UUID) -> EventInterestToggleResponse:
-        event = await self._require_public_event(event_id)
-        existing = await self._events.get_interest(user_id=user.id, event_id=event.id)
-        if existing is not None:
-            await self._events.delete_interest(existing)
-            await self._session.commit()
-            interest_count = await self._events.count_interests_for_event(event.id)
-            return EventInterestToggleResponse(
-                event_id=event.id,
-                interested=False,
-                interest_count=interest_count,
-            )
-        await self._events.add_interest(EventInterest(user_id=user.id, event_id=event.id))
-        await self._session.commit()
-        logger.info(
-            "event_interest_added",
-            extra={"user_id": str(user.id), "event_id": str(event.id)},
-        )
-        interest_count = await self._events.count_interests_for_event(event.id)
-        return EventInterestToggleResponse(
-            event_id=event.id,
-            interested=True,
-            interest_count=interest_count,
         )
 
     async def create_for_organization(
@@ -535,7 +509,7 @@ class LocalEventService:
             )
         return event
 
-    async def _require_public_event(self, event_id: uuid.UUID) -> LocalEvent:
+    async def require_public_event(self, event_id: uuid.UUID) -> LocalEvent:
         event = await self._require_event(event_id)
         if event.moderation_status != LocalEventModerationStatus.APPROVED.value:
             raise AppError(

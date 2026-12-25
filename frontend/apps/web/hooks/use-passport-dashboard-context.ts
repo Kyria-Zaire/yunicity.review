@@ -4,7 +4,6 @@ import type { LocalEvent, PartnerPublic, PassportStamp, Tribe } from "@yunicity/
 import {
   buildPassportAchievements,
   buildPassportLevel,
-  buildPassportProgression,
   buildPassportRecentBadges,
   countEarnedPassportBadges,
 } from "@yunicity/utils";
@@ -27,7 +26,11 @@ export function usePassportDashboardContext() {
   const api = useYunicityApi();
   const passportState = usePassport();
   const hasPassport = passportState.passport !== null;
-  const { stamps, isLoading: stampsLoading } = usePassportStamps(hasPassport);
+  // PASSPORT-STAMPS-STATES-01 : adaptation de signature seule (écran non rendu, hors lot) ;
+  // sémantique antérieure conservée (« chargement » = requête en cours).
+  const stampsState = usePassportStamps(hasPassport);
+  const stamps = stampsState.items;
+  const stampsLoading = stampsState.status === "loading";
   const offersState = usePassportOffers(hasPassport);
 
   const [tribes, setTribes] = useState<Tribe[]>([]);
@@ -92,11 +95,6 @@ export function usePassportDashboardContext() {
     [achievementInput],
   );
 
-  const progression = useMemo(
-    () => (passportState.passport ? buildPassportProgression(passportState.passport) : []),
-    [passportState.passport],
-  );
-
   const badges = useMemo(
     () => (achievementInput ? buildPassportRecentBadges(achievementInput) : []),
     [achievementInput],
@@ -115,7 +113,6 @@ export function usePassportDashboardContext() {
     savedEvents,
     levelView,
     achievements,
-    progression,
     badges,
     earnedBadgesCount,
     offers: offersState.offers,

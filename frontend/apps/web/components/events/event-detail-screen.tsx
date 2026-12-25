@@ -1,114 +1,108 @@
 "use client";
 
+import { EventDesktopDetailView } from "@/components/events/desktop";
 import { EventDetailAppShell } from "@/components/events/event-detail-app-shell";
 import { EventDetailCancelledState } from "@/components/events/event-detail-cancelled-state";
-import { EventDetailLeftRail } from "@/components/events/event-detail-left-rail";
-import { EventDetailMainTabs } from "@/components/events/event-detail-main-tabs";
+import type { EventEndedRemoval, EventEndedRemovalStatus } from "@/components/events/event-ended-actions";
+import { EventInterestNotice, EventInterestWaits } from "@/components/events/event-interest-notice";
+import { EventMediumDetailView } from "@/components/events/medium";
 import { EventMobileDetailView } from "@/components/events/mobile";
-import { EventDetailPortalHero } from "@/components/events/event-detail-portal-hero";
-import { EventDetailRightPortalRail } from "@/components/events/event-detail-right-portal-rail";
-import { TransitNearbyCarouselRail } from "@/components/map/transit-nearby-carousel-rail";
-import { LocalVideoTeaserSection } from "@/components/videos/local-video-teaser-section";
 import { useEventDetailContext } from "@/hooks/use-event-detail-context";
-import { useYunicityApi } from "@/hooks/use-yunicity-api";
+import { useEventDetailTiming } from "@/hooks/use-event-detail-timing";
+import { useEventInterest, type EventInterest } from "@/hooks/use-event-interest";
 import { useAuth } from "@/lib/auth/auth-provider";
+import { eventInterestFailureReason } from "@/lib/events/event-interest-labels";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
 import {
-  EVENT_DETAIL_BACK_SORTIR,
   EVENT_DETAIL_LOADING,
   EVENT_DETAIL_NOT_FOUND,
   EVENT_DETAIL_RETRY,
-  EVENT_DETAIL_TRANSIT_EMPTY,
-  EVENT_DETAIL_TRANSIT_TITLE,
-  eventHasMapCoordinates,
-  haversineMeters,
   resolveEventVenuePlace,
 } from "@yunicity/utils";
-import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
+
+function endedRemovalStatus({ status, interested }: EventInterest, asked: boolean): EventEndedRemovalStatus {
+  switch (status) {
+    case "idle":
+      return asked && !interested ? "removed" : "idle";
+    case "pending":
+      return "pending";
+    case "not-saved":
+      return "error";
+    default:
+      return "unconfirmed";
+  }
+}
 
 export function EventDetailScreen({ eventId }: { eventId: string }) {
-  const api = useYunicityApi();
   const { user } = useAuth();
   const context = useEventDetailContext(eventId);
-  const [toggling, setToggling] = useState(false);
-  const [userCoords, setUserCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const store = useEventInterestStore();
+  // Retrait demandé ici, rattaché à l'événement et à la session (aucune fuite d'une fiche ou d'un compte à l'autre).
+  const [removalAsked, setRemovalAsked] = useState<{ eventId: string; store: unknown } | null>(null);
 
-  const event = context.event;
+  const loaded = context.event;
+  const timing = useEventDetailTiming(loaded?.starts_at ?? null, loaded?.ends_at ?? null);
+  const interest = useEventInterest(
+    store,
+    {
+      eventId: loaded?.id ?? null,
+      interested: loaded?.interested_by_me ?? false,
+      interestCount: loaded?.interest_count,
+      origin: loaded,
+    },
+    (interested, interestCount) => {
+      if (!loaded) return;
+      void context.syncPlanningAfterInterest(interested, {
+        ...loaded,
+        interested_by_me: interested,
+        interest_count: interestCount,
+      });
+    },
+  );
+  const { interested, interestCount } = interest;
+  const event = useMemo(
+    () => loaded && { ...loaded, interested_by_me: interested, interest_count: interestCount },
+    [loaded, interested, interestCount],
+  );
 
   const venuePlace = useMemo(
     () => (event ? resolveEventVenuePlace(event, context.culturalPlaces) : null),
     [context.culturalPlaces, event],
   );
 
-  const userDistanceMeters = useMemo(() => {
-    if (!event || userCoords == null || event.latitude == null || event.longitude == null) {
-      return null;
-    }
-    return haversineMeters(userCoords.lat, userCoords.lon, event.latitude, event.longitude);
-  }, [event, userCoords]);
+  const participate = () => interest.choose(true);
+  const toggleInterest = () => interest.choose(!interest.interested);
+  const interestNotice = <EventInterestNotice interest={interest} />;
 
-  async function handleInterest() {
-    if (!context.event) return;
-    setToggling(true);
-    try {
-      const current = context.event;
-      const result = await api.events.toggleInterest(current.id);
-      context.patchEvent({
-        interested_by_me: result.interested,
-        interest_count: result.interest_count,
-      });
-      await context.syncPlanningAfterInterest(result.interested, {
-        ...current,
-        interested_by_me: result.interested,
-        interest_count: result.interest_count,
-      });
-    } finally {
-      setToggling(false);
-    }
-  }
-
-  const transitPoint =
-    event &&
-    eventHasMapCoordinates(event) &&
-    event.latitude != null &&
-    event.longitude != null
-      ? { lat: event.latitude, lon: event.longitude, city: event.city }
-      : null;
-
-  useEffect(() => {
-    if (!event || typeof navigator === "undefined" || !navigator.geolocation) {
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        setUserCoords({
-          lat: position.coords.latitude,
-          lon: position.coords.longitude,
-        });
-      },
-      () => undefined,
-      { enableHighAccuracy: false, timeout: 10_000, maximumAge: 120_000 },
-    );
-  }, [event?.id]);
+  /**
+   * EVENTS-PAST-01 — retrait d'un événement terminé. Le succès n'est annoncé que si le
+   * serveur confirme `interested: false` ; toute autre issue est expliquée.
+   */
+  const endedRemoval: EventEndedRemoval = {
+    status: endedRemovalStatus(interest, removalAsked?.eventId === eventId && removalAsked.store === store),
+    onRemove: () => {
+      setRemovalAsked({ eventId, store });
+      interest.choose(false);
+    },
+    reason: eventInterestFailureReason(interest.failure),
+    wait: <EventInterestWaits interest={interest} />,
+    notice: <EventInterestNotice interest={interest} canAdd={false} />,
+  };
 
   const desktopMain = (
-    <div className="web-desktop-event-detail-only space-y-6">
-      <nav>
-        <Link
-          href="/sortir"
-          className="inline-flex text-sm font-medium text-neutral-500 transition hover:text-yunicity-primary"
-        >
-          ← {EVENT_DETAIL_BACK_SORTIR}
-        </Link>
-      </nav>
-
+    <div className="web-desktop-event-detail-only">
       {context.loading ? (
-        <p className="text-neutral-500" role="status">
+        <p className="px-1 py-12 text-neutral-500" role="status">
           {EVENT_DETAIL_LOADING}
         </p>
       ) : null}
 
-      {context.isCancelled ? <EventDetailCancelledState /> : null}
+      {context.isCancelled ? (
+        <div className="px-1 py-8">
+          <EventDetailCancelledState />
+        </div>
+      ) : null}
 
       {!context.isCancelled && (context.error || context.isNotFound || (!context.loading && !event)) ? (
         <div className="rounded-2xl border border-red-100 bg-red-50 px-4 py-6 text-center">
@@ -123,31 +117,61 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
         </div>
       ) : null}
 
-      {event ? (
-        <>
-          <EventDetailPortalHero
-            event={event}
-            culturalPlaces={context.culturalPlaces}
-            toggling={toggling}
-            isAuthenticated={Boolean(user)}
-            onToggleInterest={() => void handleInterest()}
-          />
+      {event && !context.isCancelled ? (
+        <EventDesktopDetailView
+          event={event}
+          context={context}
+          toggling={interest.busy}
+          isAuthenticated={Boolean(user)}
+          onToggleInterest={toggleInterest}
+          onParticipate={participate}
+          interestNotice={interestNotice}
+          timing={timing}
+          endedRemoval={endedRemoval}
+        />
+      ) : null}
+    </div>
+  );
 
-          <EventDetailMainTabs event={event} context={context} venuePlace={venuePlace} />
+  const mediumMain = (
+    <div className="web-medium-event-detail-only">
+      {context.loading ? (
+        <p className="px-1 py-12 text-neutral-500" role="status">
+          {EVENT_DETAIL_LOADING}
+        </p>
+      ) : null}
 
-          <LocalVideoTeaserSection
-            city={event.city}
-            filter={{ kind: "event", localEventId: event.id }}
-          />
+      {context.isCancelled ? (
+        <div className="px-1 py-8">
+          <EventDetailCancelledState />
+        </div>
+      ) : null}
 
-          {transitPoint ? (
-            <TransitNearbyCarouselRail
-              point={transitPoint}
-              title={EVENT_DETAIL_TRANSIT_TITLE}
-              emptyMessage={EVENT_DETAIL_TRANSIT_EMPTY}
-            />
-          ) : null}
-        </>
+      {!context.isCancelled && (context.error || context.isNotFound || (!context.loading && !event)) ? (
+        <div className="rounded-2xl border border-red-100 bg-red-50 px-4 py-6 text-center">
+          <p className="text-red-800">{EVENT_DETAIL_NOT_FOUND}</p>
+          <button
+            type="button"
+            onClick={() => context.reload()}
+            className="mt-3 text-sm font-semibold text-yunicity-primary hover:underline"
+          >
+            {EVENT_DETAIL_RETRY}
+          </button>
+        </div>
+      ) : null}
+
+      {event && !context.isCancelled ? (
+        <EventMediumDetailView
+          event={event}
+          context={context}
+          toggling={interest.busy}
+          isAuthenticated={Boolean(user)}
+          onToggleInterest={toggleInterest}
+          onParticipate={participate}
+          interestNotice={interestNotice}
+          timing={timing}
+          endedRemoval={endedRemoval}
+        />
       ) : null}
     </div>
   );
@@ -186,36 +210,22 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
           event={event}
           context={context}
           venuePlace={venuePlace}
-          toggling={toggling}
+          toggling={interest.busy}
           isAuthenticated={Boolean(user)}
-          onToggleInterest={() => void handleInterest()}
+          onToggleInterest={toggleInterest}
+          onParticipate={participate}
+          interestNotice={interestNotice}
+          timing={timing}
+          endedRemoval={endedRemoval}
         />
       ) : null}
     </>
   );
 
-  if (!event || context.loading || context.isCancelled) {
-    return (
-      <EventDetailAppShell>
-        {mobileMain}
-        {desktopMain}
-      </EventDetailAppShell>
-    );
-  }
-
   return (
-    <EventDetailAppShell
-      leftRail={<EventDetailLeftRail context={context} event={event} />}
-      rightRail={
-        <EventDetailRightPortalRail
-          context={context}
-          event={event}
-          venuePlace={venuePlace}
-          userDistanceMeters={userDistanceMeters}
-        />
-      }
-    >
+    <EventDetailAppShell>
       {mobileMain}
+      {mediumMain}
       {desktopMain}
     </EventDetailAppShell>
   );
