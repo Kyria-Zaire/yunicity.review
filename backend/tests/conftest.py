@@ -3,6 +3,7 @@ pytest_plugins = [
     "tests.conftest_rbac",
     "tests.conftest_local_video",
     "tests.conftest_migration",
+    "tests.conftest_event_interest",
 ]
 
 import os  # noqa: E402

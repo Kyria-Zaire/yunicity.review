@@ -201,6 +201,16 @@ async def enforce_rate_limit(
         )
 
 
+async def count_in_window(client: Any, key: str, window_seconds: int) -> tuple[int, int]:
+    """Compte un appel et rend `(rang, secondes restantes dans la fenêtre)`.
+
+    Brique pour un appelant qui annonce `Retry-After` et choisit sa propre politique
+    quand Redis manque. Ne rattrape rien. Même fenêtre fixe qu'`enforce_rate_limit`.
+    """
+    count = await _incr_with_ttl(client, key, window_seconds)
+    return count, int(await client.ttl(key))
+
+
 async def _eval(client: Any, script: str, key: str, *args: str) -> Any:
     """Exécute un script Lua. Isolé pour garder un seul point de typage souple :
     les stubs du client Redis n'expriment pas correctement `eval`."""

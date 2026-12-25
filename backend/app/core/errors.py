@@ -12,11 +12,13 @@ class AppError(Exception):
         detail: str,
         *,
         metadata: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
     ) -> None:
         self.status_code = status_code
         self.code = code
         self.detail = detail
         self.metadata = metadata or {}
+        self.headers = headers
         super().__init__(detail)
 
 
@@ -27,4 +29,4 @@ async def app_error_handler(_request: Request, exc: AppError) -> JSONResponse:
         "errors": [],
         **exc.metadata,
     }
-    return JSONResponse(status_code=exc.status_code, content=body)
+    return JSONResponse(status_code=exc.status_code, content=body, headers=exc.headers)

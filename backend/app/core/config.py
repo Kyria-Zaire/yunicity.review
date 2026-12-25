@@ -189,6 +189,17 @@ class Settings(BaseSettings):
     email_verification_enforced_from: datetime | None = Field(
         default=None, alias="EMAIL_VERIFICATION_ENFORCED_FROM"
     )
+    #: Commandes d'interet explicites GET/PUT/DELETE (PRD-EVENT-INTEREST-01, D10).
+    #: FAIL-CLOSED : absente, les trois routes repondent 503. Ouverture sur GO
+    #: distinct, et seulement une fois l'ancien POST neutralise.
+    event_interest_commands_enabled: bool = Field(
+        default=False, alias="EVENT_INTEREST_COMMANDS_ENABLED"
+    )
+    #: Ferme le POST historique, reglage INDEPENDANT du precedent.
+    # TODO(debt): defaut transitoire OUVERT, pour qu'un deploiement ne retire rien aux
+    # clients existants. La livraison qui ferme le POST doit inverser ce defaut : une
+    # variable oubliee ne doit plus pouvoir le rouvrir (PRD-EVENT-INTEREST-01, N5).
+    event_interest_toggle_closed: bool = Field(default=False, alias="EVENT_INTEREST_TOGGLE_CLOSED")
     #: Validation de presence par agent affecte (PASSPORT-PRESENCE-01, B11).
     #: FAIL-CLOSED : absente ou fausse, tout le domaine repond 404 (participant,
     #: agent et staff) sans lecture ni ecriture. Activation Preview uniquement

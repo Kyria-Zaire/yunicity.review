@@ -33,6 +33,8 @@ PRESENCE_REVISION = "20261126_0067"
 FLAGS = ("is_system_account", "force_password_reset")
 CHECKED_TABLES = frozenset(
     {
+        "event_interest_protocol",
+        "event_interest_revisions",
         "users",
         "presence_admin_actions",
         "presence_agent_assignments",

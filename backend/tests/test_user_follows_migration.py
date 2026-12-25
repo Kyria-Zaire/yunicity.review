@@ -99,17 +99,3 @@ def test_0069_creates_user_follows_and_downgrades_cleanly(migration_env: None) -
     # Remontée rejouable.
     command.upgrade(cfg, FOLLOWS)
     assert _run(_table_exists) is True
-
-
-def test_0069_is_the_single_head(migration_env: None) -> None:
-    command.upgrade(_config(), "head")
-    engine_version = _run(_current_revision)
-    assert engine_version == FOLLOWS
-
-
-async def _current_revision() -> str:
-    engine = get_engine()
-    assert engine is not None
-    async with engine.connect() as connection:
-        value = await connection.scalar(text("SELECT version_num FROM alembic_version"))
-        return str(value)

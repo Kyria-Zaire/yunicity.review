@@ -260,15 +260,6 @@ class LocalEventRepository:
         )
         return int(result.scalar_one())
 
-    async def add_interest(self, interest: EventInterest) -> EventInterest:
-        self._session.add(interest)
-        await self._session.flush()
-        return interest
-
-    async def delete_interest(self, interest: EventInterest) -> None:
-        await self._session.delete(interest)
-        await self._session.flush()
-
     async def list_saved_for_user(self, user_id: uuid.UUID, *, limit: int) -> list[LocalEvent]:
         from app.models.organization import Organization  # local import évite circulaire
 

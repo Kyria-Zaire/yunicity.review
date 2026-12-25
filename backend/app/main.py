@@ -98,6 +98,8 @@ def create_app() -> FastAPI:
             allow_credentials=True,
             allow_methods=["*"],
             allow_headers=["*"],
+            # Hidden from cross-origin scripts otherwise: clients could not wait as asked.
+            expose_headers=["Retry-After"],
         )
     # Added last → outermost: sets request_id (contextvar + X-Request-ID response header)
     # before anything else runs, so every downstream log/error is correlated.
