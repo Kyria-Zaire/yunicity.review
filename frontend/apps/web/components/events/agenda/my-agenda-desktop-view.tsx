@@ -22,8 +22,7 @@ type MyAgendaDesktopViewProps = {
   groups: MyAgendaGroup[];
   totalCount: number;
   isGuest: boolean;
-  removingId: string | null;
-  onRemove: (eventId: string) => void;
+  onRemoved: (eventId: string) => void;
 };
 
 export function MyAgendaDesktopView({
@@ -31,8 +30,7 @@ export function MyAgendaDesktopView({
   groups,
   totalCount,
   isGuest,
-  removingId,
-  onRemove,
+  onRemoved,
 }: MyAgendaDesktopViewProps) {
   return (
     <div
@@ -90,8 +88,7 @@ export function MyAgendaDesktopView({
                     <li key={item.id}>
                       <MyAgendaEventRow
                         item={item}
-                        onRemove={onRemove}
-                        removing={removingId === item.id}
+                        onRemoved={onRemoved}
                       />
                     </li>
                   ))}

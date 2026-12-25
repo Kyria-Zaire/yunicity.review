@@ -24,7 +24,7 @@ import {
   buildEventProgramSteps,
   splitEventDesktopCopy,
 } from "@yunicity/utils";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 
 type EventMobileDetailViewProps = {
   event: LocalEvent;
@@ -33,6 +33,9 @@ type EventMobileDetailViewProps = {
   toggling: boolean;
   isAuthenticated: boolean;
   onToggleInterest: () => void;
+  /** « Participer » : demande toujours l'ajout, jamais une inversion. */
+  onParticipate: () => void;
+  interestNotice: ReactNode;
   timing: EventDetailTiming;
   endedRemoval: EventEndedRemoval;
 };
@@ -43,6 +46,8 @@ export function EventMobileDetailView({
   toggling,
   isAuthenticated,
   onToggleInterest,
+  onParticipate,
+  interestNotice,
   timing,
   endedRemoval,
 }: EventMobileDetailViewProps) {
@@ -75,6 +80,8 @@ export function EventMobileDetailView({
           toggling={toggling}
           isAuthenticated={isAuthenticated}
           onToggleInterest={onToggleInterest}
+          onParticipate={onParticipate}
+          interestNotice={interestNotice}
           timing={timing}
           endedRemoval={endedRemoval}
         />

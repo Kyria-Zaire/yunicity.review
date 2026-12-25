@@ -5,27 +5,29 @@ import { MyAgendaMediumView } from "@/components/events/agenda/my-agenda-medium-
 import { MyAgendaMobileView } from "@/components/events/agenda/my-agenda-mobile-view";
 import { SortirAppShell } from "@/components/events/sortir/sortir-app-shell";
 import { useEventsAgendaContext } from "@/hooks/use-events-agenda-context";
-import { useYunicityApi } from "@/hooks/use-yunicity-api";
 import { useAuth } from "@/lib/auth/auth-provider";
-import type { LocalEvent } from "@yunicity/types";
 import {
   MY_AGENDA_ERROR,
   MY_AGENDA_LOADING,
   MY_AGENDA_RETRY,
   buildMyAgendaGroups,
   countMyAgendaItems,
-  filterAgendaUpcomingEvents,
 } from "@yunicity/utils";
 import { useCallback, useMemo, useState } from "react";
 
+const NONE_REMOVED: string[] = [];
+
 export function MyAgendaScreen() {
   const { user } = useAuth();
-  const api = useYunicityApi();
   const agenda = useEventsAgendaContext(user?.city ?? "Reims");
-  const [optimisticSaved, setOptimisticSaved] = useState<LocalEvent[] | null>(null);
-  const [removingId, setRemovingId] = useState<string | null>(null);
+  // Retraits confirmés par le serveur, valables pour la liste chargée : une nouvelle liste fait foi.
+  const [removed, setRemoved] = useState<{ from: unknown; ids: string[] }>({ from: null, ids: [] });
+  const removedIds = removed.from === agenda.savedEvents ? removed.ids : NONE_REMOVED;
 
-  const savedEvents = optimisticSaved ?? agenda.savedEvents;
+  const savedEvents = useMemo(
+    () => agenda.savedEvents.filter((event) => !removedIds.includes(event.id)),
+    [agenda.savedEvents, removedIds],
+  );
   const isGuest = !user;
 
   const groups = useMemo(
@@ -34,21 +36,13 @@ export function MyAgendaScreen() {
   );
   const totalCount = useMemo(() => countMyAgendaItems(groups), [groups]);
 
-  const handleRemove = useCallback(
-    async (eventId: string) => {
-      if (!user) return;
-      setRemovingId(eventId);
-      const previous = savedEvents;
-      setOptimisticSaved(previous.filter((event) => event.id !== eventId));
-      try {
-        await api.toggleEventInterest(eventId);
-      } catch {
-        setOptimisticSaved(filterAgendaUpcomingEvents(previous));
-      } finally {
-        setRemovingId(null);
-      }
-    },
-    [api, savedEvents, user],
+  const handleRemoved = useCallback(
+    (eventId: string) =>
+      setRemoved((current) => ({
+        from: agenda.savedEvents,
+        ids: current.from === agenda.savedEvents ? [...current.ids, eventId] : [eventId],
+      })),
+    [agenda.savedEvents],
   );
 
   if (agenda.loading) {
@@ -74,10 +68,7 @@ export function MyAgendaScreen() {
           <p className="text-sm text-red-700">{MY_AGENDA_ERROR}</p>
           <button
             type="button"
-            onClick={() => {
-              setOptimisticSaved(null);
-              agenda.reload();
-            }}
+            onClick={() => agenda.reload()}
             className="rounded-full bg-yunicity-primary px-4 py-2 text-sm font-medium text-white"
           >
             {MY_AGENDA_RETRY}
@@ -92,8 +83,7 @@ export function MyAgendaScreen() {
     groups,
     totalCount,
     isGuest,
-    removingId,
-    onRemove: (eventId: string) => void handleRemove(eventId),
+    onRemoved: handleRemoved,
   };
 
   return (

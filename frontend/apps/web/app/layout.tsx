@@ -3,6 +3,7 @@ import { ExplorerProvider } from "@/components/explorer";
 import { FeedMediaViewerHost } from "@/components/feed/feed-media-viewer-host";
 import { NavigationOverlayCoordinatorProvider } from "@/components/navigation/navigation-overlay-coordinator";
 import { AuthProvider } from "@/lib/auth/auth-provider";
+import { EventInterestProvider } from "@/lib/events/event-interest-provider";
 import { SITE_DEFAULT_METADATA } from "@/lib/seo/metadata";
 import { getDefaultOgImageUrl, getSiteUrl } from "@/lib/seo/site";
 import type { Metadata } from "next";
@@ -48,14 +49,16 @@ export default function RootLayout({
     <html lang="fr">
       <body className="min-h-screen antialiased">
         <AuthProvider>
-          <NavigationOverlayCoordinatorProvider>
-            <ExplorerProvider>
-              <CreateHubProvider>
-                {children}
-                <FeedMediaViewerHost />
-              </CreateHubProvider>
-            </ExplorerProvider>
-          </NavigationOverlayCoordinatorProvider>
+          <EventInterestProvider>
+            <NavigationOverlayCoordinatorProvider>
+              <ExplorerProvider>
+                <CreateHubProvider>
+                  {children}
+                  <FeedMediaViewerHost />
+                </CreateHubProvider>
+              </ExplorerProvider>
+            </NavigationOverlayCoordinatorProvider>
+          </EventInterestProvider>
         </AuthProvider>
       </body>
     </html>

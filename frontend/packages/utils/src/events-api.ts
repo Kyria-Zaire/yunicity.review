@@ -6,6 +6,7 @@ import type {
 
 import type { AuthClient } from "./auth/auth-client";
 import { ApiClientBase } from "./api-client";
+import { EventInterestSession } from "./event-interest-session";
 
 type EventsListParams = { city?: string; page?: number };
 
@@ -55,6 +56,17 @@ export class EventsApi extends ApiClientBase {
     return this.getJson<LocalEventListResponse>("/events/me/saved");
   }
 
+  /** Lectures et commandes d'intérêt liées à la session courante (PRD-EVENT-INTEREST-01). */
+  openInterestSession(): EventInterestSession {
+    return new EventInterestSession(this.client, (eventId) =>
+      this.apiPath(`${eventDetailSegment(eventId)}/interest`),
+    );
+  }
+
+  /**
+   * Bascule historique : inverse l'état du serveur, sans dire lequel est voulu.
+   * @deprecated Application mobile de ce dépôt seulement. Le web utilise `openInterestSession`.
+   */
   toggleInterest(eventId: string): Promise<EventInterestToggleResponse> {
     return this.postJson<EventInterestToggleResponse>(
       `/events/${encodeURIComponent(eventId)}/interest`,

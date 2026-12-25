@@ -18,8 +18,7 @@ type MyAgendaMobileViewProps = {
   groups: MyAgendaGroup[];
   totalCount: number;
   isGuest: boolean;
-  removingId: string | null;
-  onRemove: (eventId: string) => void;
+  onRemoved: (eventId: string) => void;
 };
 
 export function MyAgendaMobileView({
@@ -27,8 +26,7 @@ export function MyAgendaMobileView({
   groups,
   totalCount,
   isGuest,
-  removingId,
-  onRemove,
+  onRemoved,
 }: MyAgendaMobileViewProps) {
   return (
     <div
@@ -82,8 +80,7 @@ export function MyAgendaMobileView({
                   <li key={item.id}>
                     <MyAgendaEventRow
                       item={item}
-                      onRemove={onRemove}
-                      removing={removingId === item.id}
+                      onRemoved={onRemoved}
                     />
                   </li>
                 ))}

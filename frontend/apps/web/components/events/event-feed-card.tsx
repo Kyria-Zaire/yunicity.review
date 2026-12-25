@@ -3,26 +3,26 @@
 import type { FeedPost, FeedReportReason } from "@yunicity/types";
 import { FEED_ACTION_SAVED, FEED_EVENT_INTEREST_CTA, formatEventLocation } from "@yunicity/utils";
 import { MapPin } from "lucide-react";
-import { useState } from "react";
 
+import { EventInterestNotice } from "@/components/events/event-interest-notice";
 import { FeedAuthorHeader } from "@/components/feed/feed-author-header";
 import { FeedPublicationContextualCta } from "@/components/feed/feed-publication-actions";
 import { FeedPublicationMedia } from "@/components/feed/feed-publication-media";
+import type { EventInterest } from "@/hooks/use-event-interest";
 import { formatFeedPostEventScheduleBadge } from "@/lib/feed/feed-event-badge";
 
 export function EventFeedCard({
   post,
   currentUserId,
   onReport,
-  onToggleEventInterest,
+  interest,
 }: {
   post: FeedPost;
   currentUserId: string | null;
   onReport?: (reason: FeedReportReason) => Promise<void>;
-  onToggleEventInterest?: () => Promise<void>;
+  interest: EventInterest;
 }) {
   const meta = post.event;
-  const [interestLoading, setInterestLoading] = useState(false);
 
   if (!meta) {
     return null;
@@ -33,17 +33,7 @@ export function EventFeedCard({
   // concatenerait sinon une chaine vide avec la ville, et afficherait un lieu
   // qui n'existe pas.
   const lieu = meta.location_name?.trim() ? formatEventLocation(meta, post.city) : null;
-  const eventInterested = meta.interested_by_me;
-
-  async function handleEventInterest() {
-    if (!onToggleEventInterest || interestLoading) return;
-    setInterestLoading(true);
-    try {
-      await onToggleEventInterest();
-    } finally {
-      setInterestLoading(false);
-    }
-  }
+  const eventInterested = interest.interested;
 
   return (
     <div data-feed-publication-event="" className="feed-publication-event-editorial -mx-5 -mt-5 sm:-mx-6 sm:-mt-6">
@@ -96,8 +86,8 @@ export function EventFeedCard({
         <div className="feed-publication-event-cta flex items-center gap-2 pt-1">
           <button
             type="button"
-            disabled={interestLoading}
-            onClick={() => void handleEventInterest()}
+            disabled={interest.busy}
+            onClick={() => interest.choose(!eventInterested)}
             aria-pressed={eventInterested}
             data-feed-publication-action="event-interest-primary"
             className={`inline-flex min-h-11 flex-1 items-center justify-center rounded-xl border px-4 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-yunicity-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -109,6 +99,7 @@ export function EventFeedCard({
             {eventInterested ? FEED_ACTION_SAVED : FEED_EVENT_INTEREST_CTA}
           </button>
         </div>
+        <EventInterestNotice interest={interest} />
 
         {/*
           Destinations — la zone PARTAGEE, conditionnee a une donnee reelle :

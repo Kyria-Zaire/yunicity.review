@@ -5,13 +5,27 @@ import { LOGIN_EMAIL_NOT_VERIFIED } from "../email-verification-portal-labels";
 export class AuthError extends Error {
   readonly code: string;
   readonly status: number;
+  /** `429` seulement : attente demandée par le serveur, si l'en-tête est lisible. */
+  readonly retryAfterSeconds?: number;
 
-  constructor(code: string, message: string, status: number = 401) {
+  constructor(code: string, message: string, status: number = 401, retryAfterSeconds?: number) {
     super(message);
     this.name = "AuthError";
     this.code = code;
     this.status = status;
+    if (retryAfterSeconds !== undefined) this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+/**
+ * `Retry-After` d'un `429`, en secondes entières. `undefined` s'il est absent, inexploitable, ou
+ * masqué par CORS (API sur une autre origine) : l'appelant ne doit alors inventer aucun délai.
+ */
+function retryAfterSecondsOf(response: Response): number | undefined {
+  if (response.status !== 429) return undefined;
+  const raw = response.headers.get("Retry-After")?.trim() ?? "";
+  const seconds = /^\d+$/.test(raw) ? Number(raw) : 0;
+  return seconds > 0 && Number.isSafeInteger(seconds) ? seconds : undefined;
 }
 
 function formatApiErrorDetail(detail: unknown, status: number): string {
@@ -38,6 +52,7 @@ function formatApiErrorDetail(detail: unknown, status: number): string {
 }
 
 export async function parseApiError(response: Response): Promise<AuthError> {
+  const retryAfterSeconds = retryAfterSecondsOf(response);
   let body: unknown = null;
   try {
     body = await response.json();
@@ -53,14 +68,14 @@ export async function parseApiError(response: Response): Promise<AuthError> {
         typeof nested.message === "string" && nested.message.trim()
           ? nested.message
           : `Erreur API (${response.status})`;
-      return new AuthError(code, message, response.status);
+      return new AuthError(code, message, response.status, retryAfterSeconds);
     }
   }
 
   const flat = body as ApiErrorBody | null;
   const code = flat?.code ?? "UNKNOWN_ERROR";
   const detail = formatApiErrorDetail(flat?.detail, response.status);
-  return new AuthError(code, detail, response.status);
+  return new AuthError(code, detail, response.status, retryAfterSeconds);
 }
 
 export function isAuthError(error: unknown): error is AuthError {

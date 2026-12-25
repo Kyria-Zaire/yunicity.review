@@ -20,7 +20,6 @@
 
 import type {
   CommentListResponse,
-  EventInterestToggleResponse,
   FeedPost,
 } from "@yunicity/types";
 import {
@@ -102,13 +101,7 @@ function dependances(currentUserId: string | null): FeedCardDependencies {
     ),
     createComment: vi.fn(),
     deleteComment: vi.fn(async () => undefined),
-    toggleEventInterest: vi.fn(
-      async (eventId: string): Promise<EventInterestToggleResponse> => ({
-        event_id: eventId,
-        interested: false,
-        interest_count: 0,
-      }),
-    ),
+    eventInterest: null,
     currentUserId,
   };
 }

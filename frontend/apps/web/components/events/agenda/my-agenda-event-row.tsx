@@ -1,6 +1,9 @@
 "use client";
 
 import { CulturalImage } from "@/components/culture/cultural-image";
+import { EventInterestNotice } from "@/components/events/event-interest-notice";
+import { useEventInterest } from "@/hooks/use-event-interest";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
 import type { MyAgendaItem } from "@yunicity/utils";
 import {
   MY_AGENDA_OPEN_MAP,
@@ -13,17 +16,24 @@ import Link from "next/link";
 
 type MyAgendaEventRowProps = {
   item: MyAgendaItem;
-  onRemove: (eventId: string) => void;
-  removing?: boolean;
+  /** Le serveur a confirmé que l'événement n'est plus dans l'agenda. */
+  onRemoved: (eventId: string) => void;
   dense?: boolean;
 };
 
 export function MyAgendaEventRow({
   item,
-  onRemove,
-  removing = false,
+  onRemoved,
   dense = false,
 }: MyAgendaEventRowProps) {
+  const interest = useEventInterest(
+    useEventInterestStore(),
+    { eventId: item.id, interested: true, origin: item },
+    (interested) => {
+      if (!interested) onRemoved(item.id);
+    },
+  );
+
   return (
     <article
       className={`group relative flex overflow-hidden rounded-2xl border border-neutral-200/80 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)] transition-[border-color,box-shadow,transform] duration-200 ease-out hover:border-neutral-300 hover:shadow-[0_8px_24px_rgba(15,23,42,0.06)] active:scale-[0.995] ${
@@ -91,8 +101,8 @@ export function MyAgendaEventRow({
           </Link>
           <button
             type="button"
-            onClick={() => onRemove(item.id)}
-            disabled={removing}
+            onClick={() => interest.choose(false)}
+            disabled={interest.busy}
             aria-label={MY_AGENDA_REMOVE_ARIA}
             className="inline-flex min-h-8 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-neutral-500 transition hover:bg-red-50 hover:text-red-600 disabled:opacity-50"
           >
@@ -100,6 +110,7 @@ export function MyAgendaEventRow({
             {MY_AGENDA_REMOVE}
           </button>
         </div>
+        <EventInterestNotice interest={interest} />
       </div>
     </article>
   );

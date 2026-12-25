@@ -7,13 +7,19 @@ import {
   EVENT_DETAIL_ENDED_REMOVED,
 } from "@yunicity/utils";
 import { CalendarX2, CheckCircle2 } from "lucide-react";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 
-export type EventEndedRemovalStatus = "idle" | "pending" | "removed" | "error";
+/** `unconfirmed` : issue inconnue, à vérifier ou en conflit ; `notice` l'explique. */
+export type EventEndedRemovalStatus = "idle" | "pending" | "removed" | "error" | "unconfirmed";
 
 export type EventEndedRemoval = {
   status: EventEndedRemovalStatus;
   onRemove: () => void;
+  /** Raison d'un refus, si elle est connue (statut `error`). */
+  reason?: string;
+  /** Attente restante, si le serveur en a demandé une. */
+  wait?: ReactNode;
+  notice?: ReactNode;
 };
 
 type EventEndedActionsProps = {
@@ -85,11 +91,13 @@ export function EventEndedActions({ interestedByMe, isAuthenticated, removal }: 
           </button>
           {removal.status === "error" ? (
             <p role="alert" className="text-center text-sm font-medium text-red-700">
-              {EVENT_DETAIL_ENDED_REMOVE_ERROR}
+              {removal.reason ?? EVENT_DETAIL_ENDED_REMOVE_ERROR}
+              {removal.wait}
             </p>
           ) : null}
         </>
       ) : null}
+      {removal.status === "unconfirmed" ? removal.notice : null}
     </div>
   );
 }

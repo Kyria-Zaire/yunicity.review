@@ -35,7 +35,6 @@ export type EventDetailContextState = {
   passportOffers: PartnerOfferPublic[];
   savedEvents: LocalEvent[];
   culturalPlaces: CulturalPlaceListItem[];
-  patchEvent: (patch: Partial<LocalEvent>) => void;
   syncPlanningAfterInterest: (interested: boolean, eventSnapshot: LocalEvent) => Promise<void>;
   reload: () => void;
 };
@@ -206,10 +205,6 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
     [event, neighborhoods],
   );
 
-  const patchEvent = useCallback((patch: Partial<LocalEvent>) => {
-    setEvent((prev) => (prev ? { ...prev, ...patch } : null));
-  }, []);
-
   const syncPlanningAfterInterest = useCallback(
     async (interested: boolean, eventSnapshot: LocalEvent) => {
       if (!user) {
@@ -252,7 +247,6 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
     passportOffers,
     savedEvents,
     culturalPlaces,
-    patchEvent,
     syncPlanningAfterInterest,
     reload: load,
   };

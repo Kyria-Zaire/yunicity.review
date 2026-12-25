@@ -16,12 +16,16 @@ import {
   formatEventDesktopWhenLine,
 } from "@yunicity/utils";
 import { CalendarPlus, Clock3, Heart, MapPin, Ticket } from "lucide-react";
+import type { ReactNode } from "react";
 
 type EventMobileDetailInfoCardProps = {
   event: LocalEvent;
   toggling: boolean;
   isAuthenticated: boolean;
   onToggleInterest: () => void;
+  /** « Participer » : demande toujours l'ajout, jamais une inversion. */
+  onParticipate: () => void;
+  interestNotice: ReactNode;
   timing: EventDetailTiming;
   endedRemoval: EventEndedRemoval;
 };
@@ -31,6 +35,8 @@ export function EventMobileDetailInfoCard({
   toggling,
   isAuthenticated,
   onToggleInterest,
+  onParticipate,
+  interestNotice,
   timing,
   endedRemoval,
 }: EventMobileDetailInfoCardProps) {
@@ -89,7 +95,7 @@ export function EventMobileDetailInfoCard({
         <button
           type="button"
           disabled={toggling || !isAuthenticated}
-          onClick={onToggleInterest}
+          onClick={onParticipate}
           className="flex w-full items-center justify-center rounded-xl bg-yunicity-primary px-4 py-3 text-sm font-bold text-white transition hover:opacity-95 disabled:opacity-50"
         >
           {EVENT_DETAIL_DESKTOP_PARTICIPATE}
@@ -107,6 +113,7 @@ export function EventMobileDetailInfoCard({
           <Heart className={`h-4 w-4 ${event.interested_by_me ? "fill-current" : ""}`} aria-hidden />
           {event.interested_by_me ? EVENT_DETAIL_DESKTOP_INTEREST_DONE : EVENT_DETAIL_DESKTOP_INTEREST}
         </button>
+        {interestNotice}
         {calendarUrl ? (
           <a
             href={calendarUrl}

@@ -21,7 +21,7 @@ import {
 } from "@yunicity/utils";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
-import { useMemo } from "react";
+import { useMemo, type ReactNode } from "react";
 
 type EventDesktopDetailViewProps = {
   event: LocalEvent;
@@ -29,6 +29,9 @@ type EventDesktopDetailViewProps = {
   toggling: boolean;
   isAuthenticated: boolean;
   onToggleInterest: () => void;
+  /** « Participer » : demande toujours l'ajout, jamais une inversion. */
+  onParticipate: () => void;
+  interestNotice: ReactNode;
   timing: EventDetailTiming;
   endedRemoval: EventEndedRemoval;
 };
@@ -39,6 +42,8 @@ export function EventDesktopDetailView({
   toggling,
   isAuthenticated,
   onToggleInterest,
+  onParticipate,
+  interestNotice,
   timing,
   endedRemoval,
 }: EventDesktopDetailViewProps) {
@@ -92,6 +97,8 @@ export function EventDesktopDetailView({
             toggling={toggling}
             isAuthenticated={isAuthenticated}
             onToggleInterest={onToggleInterest}
+            onParticipate={onParticipate}
+            interestNotice={interestNotice}
             timing={timing}
             endedRemoval={endedRemoval}
           />

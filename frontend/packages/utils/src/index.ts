@@ -1960,6 +1960,13 @@ export {
 } from "./passport-stamp-claim";
 export { EventsApi, createEventsApi } from "./events-api";
 export {
+  EventInterestSession,
+  type EventInterestCommand,
+  type EventInterestCommandResult,
+  type EventInterestFailure,
+  type EventInterestReadResult,
+} from "./event-interest-session";
+export {
   GENERIC_CULTURAL_UNSPLASH_PHOTO_ID,
   isGenericCulturalPlaceholderUrl,
   isUnreliableCulturalImageUrl,

@@ -19,8 +19,7 @@ type MyAgendaMediumViewProps = {
   groups: MyAgendaGroup[];
   totalCount: number;
   isGuest: boolean;
-  removingId: string | null;
-  onRemove: (eventId: string) => void;
+  onRemoved: (eventId: string) => void;
 };
 
 export function MyAgendaMediumView({
@@ -28,8 +27,7 @@ export function MyAgendaMediumView({
   groups,
   totalCount,
   isGuest,
-  removingId,
-  onRemove,
+  onRemoved,
 }: MyAgendaMediumViewProps) {
   return (
     <div
@@ -85,8 +83,7 @@ export function MyAgendaMediumView({
                   <li key={item.id}>
                     <MyAgendaEventRow
                       item={item}
-                      onRemove={onRemove}
-                      removing={removingId === item.id}
+                      onRemoved={onRemoved}
                     />
                   </li>
                 ))}

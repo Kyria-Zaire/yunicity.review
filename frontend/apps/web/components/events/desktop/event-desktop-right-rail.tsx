@@ -50,6 +50,7 @@ import {
   MapPin,
   Ticket,
 } from "lucide-react";
+import type { ReactNode } from "react";
 import Link from "next/link";
 
 const SIMILAR_BADGE_CLASS: Record<EventDesktopBadge["tone"], string> = {
@@ -67,6 +68,9 @@ type EventDesktopRightRailProps = {
   toggling: boolean;
   isAuthenticated: boolean;
   onToggleInterest: () => void;
+  /** « Participer » : demande toujours l'ajout, jamais une inversion. */
+  onParticipate: () => void;
+  interestNotice: ReactNode;
   timing: EventDetailTiming;
   endedRemoval: EventEndedRemoval;
 };
@@ -77,6 +81,8 @@ export function EventDesktopRightRail({
   toggling,
   isAuthenticated,
   onToggleInterest,
+  onParticipate,
+  interestNotice,
   timing,
   endedRemoval,
 }: EventDesktopRightRailProps) {
@@ -142,7 +148,7 @@ export function EventDesktopRightRail({
           <button
             type="button"
             disabled={toggling || !isAuthenticated}
-            onClick={onToggleInterest}
+            onClick={onParticipate}
             className="flex w-full items-center justify-center rounded-xl bg-yunicity-primary px-4 py-3 text-sm font-bold text-white transition hover:opacity-95 disabled:opacity-50"
           >
             {EVENT_DETAIL_DESKTOP_PARTICIPATE}
@@ -165,6 +171,7 @@ export function EventDesktopRightRail({
               ? EVENT_DETAIL_DESKTOP_INTEREST_DONE
               : EVENT_DETAIL_DESKTOP_INTEREST}
           </button>
+          {interestNotice}
           {calendarUrl ? (
             <a
               href={calendarUrl}

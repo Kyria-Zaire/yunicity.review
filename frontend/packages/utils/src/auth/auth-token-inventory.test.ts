@@ -78,7 +78,10 @@ describe("T17 token access inventory", () => {
   });
 
   it("only reviewed files send outside client.fetch, through the controlled send point (bindSession)", () => {
-    expect(filesMatching(/\.bindSession\s*\(/)).toEqual(["packages/utils/src/local-video-upload.ts"]);
+    expect(filesMatching(/\.bindSession\s*\(/)).toEqual([
+      "packages/utils/src/event-interest-session.ts",
+      "packages/utils/src/local-video-upload.ts",
+    ]);
   });
 
   it("nobody instantiates AuthClient directly", () => {

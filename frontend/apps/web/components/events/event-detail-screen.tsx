@@ -4,12 +4,15 @@ import { EventDesktopDetailView } from "@/components/events/desktop";
 import { EventDetailAppShell } from "@/components/events/event-detail-app-shell";
 import { EventDetailCancelledState } from "@/components/events/event-detail-cancelled-state";
 import type { EventEndedRemoval, EventEndedRemovalStatus } from "@/components/events/event-ended-actions";
+import { EventInterestNotice, EventInterestWaits } from "@/components/events/event-interest-notice";
 import { EventMediumDetailView } from "@/components/events/medium";
 import { EventMobileDetailView } from "@/components/events/mobile";
 import { useEventDetailContext } from "@/hooks/use-event-detail-context";
 import { useEventDetailTiming } from "@/hooks/use-event-detail-timing";
-import { useYunicityApi } from "@/hooks/use-yunicity-api";
+import { useEventInterest, type EventInterest } from "@/hooks/use-event-interest";
 import { useAuth } from "@/lib/auth/auth-provider";
+import { eventInterestFailureReason } from "@/lib/events/event-interest-labels";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
 import {
   EVENT_DETAIL_LOADING,
   EVENT_DETAIL_NOT_FOUND,
@@ -18,77 +21,73 @@ import {
 } from "@yunicity/utils";
 import { useMemo, useState } from "react";
 
+function endedRemovalStatus({ status, interested }: EventInterest, asked: boolean): EventEndedRemovalStatus {
+  switch (status) {
+    case "idle":
+      return asked && !interested ? "removed" : "idle";
+    case "pending":
+      return "pending";
+    case "not-saved":
+      return "error";
+    default:
+      return "unconfirmed";
+  }
+}
+
 export function EventDetailScreen({ eventId }: { eventId: string }) {
-  const api = useYunicityApi();
   const { user } = useAuth();
   const context = useEventDetailContext(eventId);
-  const [toggling, setToggling] = useState(false);
-  // Retrait d'un événement terminé, rattaché à l'événement affiché (aucune fuite d'une fiche à l'autre).
-  const [removal, setRemoval] = useState<{ eventId: string; status: EventEndedRemovalStatus }>({
-    eventId,
-    status: "idle",
-  });
+  const store = useEventInterestStore();
+  // Retrait demandé ici, rattaché à l'événement et à la session (aucune fuite d'une fiche ou d'un compte à l'autre).
+  const [removalAsked, setRemovalAsked] = useState<{ eventId: string; store: unknown } | null>(null);
 
-  const event = context.event;
-  const timing = useEventDetailTiming(event?.starts_at ?? null, event?.ends_at ?? null);
+  const loaded = context.event;
+  const timing = useEventDetailTiming(loaded?.starts_at ?? null, loaded?.ends_at ?? null);
+  const interest = useEventInterest(
+    store,
+    {
+      eventId: loaded?.id ?? null,
+      interested: loaded?.interested_by_me ?? false,
+      interestCount: loaded?.interest_count,
+      origin: loaded,
+    },
+    (interested, interestCount) => {
+      if (!loaded) return;
+      void context.syncPlanningAfterInterest(interested, {
+        ...loaded,
+        interested_by_me: interested,
+        interest_count: interestCount,
+      });
+    },
+  );
+  const { interested, interestCount } = interest;
+  const event = useMemo(
+    () => loaded && { ...loaded, interested_by_me: interested, interest_count: interestCount },
+    [loaded, interested, interestCount],
+  );
 
   const venuePlace = useMemo(
     () => (event ? resolveEventVenuePlace(event, context.culturalPlaces) : null),
     [context.culturalPlaces, event],
   );
 
-  async function handleInterest() {
-    if (!context.event) return;
-    setToggling(true);
-    try {
-      const current = context.event;
-      const result = await api.events.toggleInterest(current.id);
-      context.patchEvent({
-        interested_by_me: result.interested,
-        interest_count: result.interest_count,
-      });
-      await context.syncPlanningAfterInterest(result.interested, {
-        ...current,
-        interested_by_me: result.interested,
-        interest_count: result.interest_count,
-      });
-    } finally {
-      setToggling(false);
-    }
-  }
-
-  const removalStatus: EventEndedRemovalStatus = removal.eventId === eventId ? removal.status : "idle";
+  const participate = () => interest.choose(true);
+  const toggleInterest = () => interest.choose(!interest.interested);
+  const interestNotice = <EventInterestNotice interest={interest} />;
 
   /**
    * EVENTS-PAST-01 — retrait d'un événement terminé. Le succès n'est annoncé que si le
-   * serveur confirme `interested: false` ; toute autre issue garde le bouton et affiche l'erreur.
+   * serveur confirme `interested: false` ; toute autre issue est expliquée.
    */
-  async function handleRemoveEnded() {
-    const current = context.event;
-    if (!current || removalStatus === "pending") return;
-    setRemoval({ eventId, status: "pending" });
-    let result: Awaited<ReturnType<typeof api.events.toggleInterest>>;
-    try {
-      result = await api.events.toggleInterest(current.id);
-    } catch {
-      setRemoval({ eventId, status: "error" });
-      return;
-    }
-    context.patchEvent({
-      interested_by_me: result.interested,
-      interest_count: result.interest_count,
-    });
-    setRemoval({ eventId, status: result.interested ? "error" : "removed" });
-    await context.syncPlanningAfterInterest(result.interested, {
-      ...current,
-      interested_by_me: result.interested,
-      interest_count: result.interest_count,
-    });
-  }
-
   const endedRemoval: EventEndedRemoval = {
-    status: removalStatus,
-    onRemove: () => void handleRemoveEnded(),
+    status: endedRemovalStatus(interest, removalAsked?.eventId === eventId && removalAsked.store === store),
+    onRemove: () => {
+      setRemovalAsked({ eventId, store });
+      interest.choose(false);
+    },
+    reason: eventInterestFailureReason(interest.failure),
+    wait: <EventInterestWaits interest={interest} />,
+    notice: <EventInterestNotice interest={interest} canAdd={false} />,
   };
 
   const desktopMain = (
@@ -122,9 +121,11 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
         <EventDesktopDetailView
           event={event}
           context={context}
-          toggling={toggling}
+          toggling={interest.busy}
           isAuthenticated={Boolean(user)}
-          onToggleInterest={() => void handleInterest()}
+          onToggleInterest={toggleInterest}
+          onParticipate={participate}
+          interestNotice={interestNotice}
           timing={timing}
           endedRemoval={endedRemoval}
         />
@@ -163,9 +164,11 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
         <EventMediumDetailView
           event={event}
           context={context}
-          toggling={toggling}
+          toggling={interest.busy}
           isAuthenticated={Boolean(user)}
-          onToggleInterest={() => void handleInterest()}
+          onToggleInterest={toggleInterest}
+          onParticipate={participate}
+          interestNotice={interestNotice}
           timing={timing}
           endedRemoval={endedRemoval}
         />
@@ -207,9 +210,11 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
           event={event}
           context={context}
           venuePlace={venuePlace}
-          toggling={toggling}
+          toggling={interest.busy}
           isAuthenticated={Boolean(user)}
-          onToggleInterest={() => void handleInterest()}
+          onToggleInterest={toggleInterest}
+          onParticipate={participate}
+          interestNotice={interestNotice}
           timing={timing}
           endedRemoval={endedRemoval}
         />

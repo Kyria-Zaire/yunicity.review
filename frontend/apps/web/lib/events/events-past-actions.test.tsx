@@ -72,7 +72,6 @@ function fakeContext(event: LocalEvent, patch: Partial<EventDetailContextState> 
     passportOffers: [],
     savedEvents: [],
     culturalPlaces: [],
-    patchEvent: () => undefined,
     syncPlanningAfterInterest: async () => undefined,
     reload: () => undefined,
     ...patch,
@@ -94,7 +93,7 @@ const FORMATS: Format[] = [
     rendu: (e, t, auth, r) => (
       <>
         <EventDesktopMeta event={e} badges={[]} subtitle="" toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} isEnded={t.status === "ended"} />
-        <EventDesktopRightRail event={e} context={fakeContext(e)} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} timing={t} endedRemoval={r} />
+        <EventDesktopRightRail event={e} context={fakeContext(e)} onParticipate={() => undefined} interestNotice={null} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} timing={t} endedRemoval={r} />
       </>
     ),
   },
@@ -103,7 +102,7 @@ const FORMATS: Format[] = [
     rendu: (e, t, auth, r) => (
       <>
         <EventDesktopMeta event={e} badges={[]} subtitle="" toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} isEnded={t.status === "ended"} />
-        <EventMediumParticipateCard event={e} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} timing={t} endedRemoval={r} />
+        <EventMediumParticipateCard event={e} onParticipate={() => undefined} interestNotice={null} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} timing={t} endedRemoval={r} />
       </>
     ),
   },
@@ -111,7 +110,7 @@ const FORMATS: Format[] = [
     nom: "mobile",
     rendu: (e, t, auth, r) => (
       <>
-        <EventMobileDetailInfoCard event={e} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} timing={t} endedRemoval={r} />
+        <EventMobileDetailInfoCard event={e} onParticipate={() => undefined} interestNotice={null} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} timing={t} endedRemoval={r} />
         <EventMobileDetailShareSave eventId={e.id} title={e.title} interestedByMe={e.interested_by_me} toggling={false} isAuthenticated={auth} onToggleInterest={() => undefined} isEnded={t.status === "ended"} />
       </>
     ),
@@ -203,34 +202,47 @@ describe.each(FORMATS)("EVENTS-PAST-01 — composants, format $nom", ({ rendu })
 
 // ---------- Écran complet : retrait réel (API simulée) et franchissement de la fin ----------
 
-const apiMock = { events: { toggleInterest: vi.fn() } };
+const read = vi.fn();
+const send = vi.fn();
+const apiMock = { events: { openInterestSession: () => ({ read, send }) } };
+const sessionMarker = Symbol("session");
+const serverState = (revision: number, interested: boolean) => ({
+  event_id: fixture().id,
+  interested,
+  interest_count: interested ? 3 : 2,
+  revision,
+  generation: "generation-1",
+});
+const confirmed = (interested: boolean) => ({ kind: "applied", state: serverState(6, interested) });
 let currentUser: { id: string } | null = { id: "u1" };
 let initialEvent: LocalEvent = fixture();
-const patchSpy = vi.fn();
+const syncSpy = vi.fn(async () => undefined);
 
 vi.mock("@/hooks/use-yunicity-api", () => ({ useYunicityApi: () => apiMock }));
-vi.mock("@/lib/auth/auth-provider", () => ({ useAuth: () => ({ user: currentUser }) }));
+vi.mock("@/lib/auth/auth-provider", () => ({ useAuth: () => ({ user: currentUser, yunicityApi: apiMock, sessionMarker }) }));
 vi.mock("@/components/events/event-detail-app-shell", () => ({
   EventDetailAppShell: ({ children }: { children: ReactNode }) => <div>{children}</div>,
 }));
 vi.mock("@/hooks/use-event-detail-context", () => ({
   useEventDetailContext: () => {
-    const [event, setEvent] = useState<LocalEvent>(initialEvent);
-    return fakeContext(event, {
-      patchEvent: (patch) => {
-        patchSpy(patch);
-        setEvent((prev) => ({ ...prev, ...patch }));
-      },
-    });
+    const [event] = useState<LocalEvent>(initialEvent);
+    return fakeContext(event, { syncPlanningAfterInterest: syncSpy });
   },
 }));
 
-const { EventDetailScreen } = await import("@/components/events/event-detail-screen");
+const { EventInterestProvider } = await import("./event-interest-provider");
+const { EventDetailScreen: Screen } = await import("@/components/events/event-detail-screen");
+const EventDetailScreen = (props: { eventId: string }) => (
+  <EventInterestProvider>
+    <Screen {...props} />
+  </EventInterestProvider>
+);
 
 describe("EVENTS-PAST-01 — écran de la fiche (trois formats montés)", () => {
   beforeEach(() => {
-    apiMock.events.toggleInterest.mockReset();
-    patchSpy.mockReset();
+    read.mockReset().mockResolvedValue({ kind: "state", state: serverState(5, true) });
+    send.mockReset();
+    syncSpy.mockClear();
     currentUser = { id: "u1" };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(NOW);
@@ -241,14 +253,14 @@ describe("EVENTS-PAST-01 — écran de la fiche (trois formats montés)", () => 
 
   it("retrait réussi : un seul appel, « Retiré de votre agenda. » aux trois formats, aucun réenregistrement", async () => {
     initialEvent = fixture({ interested_by_me: true });
-    apiMock.events.toggleInterest.mockResolvedValue({ event_id: initialEvent.id, interested: false, interest_count: 2 });
+    send.mockResolvedValue(confirmed(false));
     render(<EventDetailScreen eventId={initialEvent.id} />);
     const boutons = screen.getAllByRole("button", { name: "Retirer de mon agenda" });
     expect(boutons).toHaveLength(3);
     await act(async () => {
       fireEvent.click(boutons[0]!);
     });
-    expect(apiMock.events.toggleInterest).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
     expect(screen.getAllByRole("status").filter((s) => s.textContent?.includes("Retiré de votre agenda."))).toHaveLength(3);
     expect(screen.queryByRole("button", { name: "Retirer de mon agenda" })).toBeNull();
     expect(screen.queryByRole("button", { name: /^(Participer|Ça m'intéresse|Enregistrer)$/ })).toBeNull();
@@ -256,9 +268,7 @@ describe("EVENTS-PAST-01 — écran de la fiche (trois formats montés)", () => 
 
   it("échec réseau : bouton conservé, erreur affichée, aucun succès ; une seconde tentative réussit", async () => {
     initialEvent = fixture({ interested_by_me: true });
-    apiMock.events.toggleInterest
-      .mockRejectedValueOnce(new Error("réseau"))
-      .mockResolvedValueOnce({ event_id: initialEvent.id, interested: false, interest_count: 2 });
+    send.mockResolvedValueOnce({ kind: "unknown" }).mockResolvedValueOnce(confirmed(false));
     render(<EventDetailScreen eventId={initialEvent.id} />);
     await act(async () => {
       fireEvent.click(screen.getAllByRole("button", { name: "Retirer de mon agenda" })[0]!);
@@ -266,7 +276,7 @@ describe("EVENTS-PAST-01 — écran de la fiche (trois formats montés)", () => 
     expect(screen.getAllByRole("button", { name: "Retirer de mon agenda" })).toHaveLength(3);
     expect(screen.getAllByRole("alert")).toHaveLength(3);
     expect(screen.queryByText("Retiré de votre agenda.")).toBeNull();
-    expect(patchSpy).not.toHaveBeenCalled();
+    expect(syncSpy).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(screen.getAllByRole("button", { name: "Retirer de mon agenda" })[0]!);
     });
@@ -276,7 +286,7 @@ describe("EVENTS-PAST-01 — écran de la fiche (trois formats montés)", () => 
 
   it("réponse incohérente (serveur : toujours enregistré) : erreur, pas de succès", async () => {
     initialEvent = fixture({ interested_by_me: true });
-    apiMock.events.toggleInterest.mockResolvedValue({ event_id: initialEvent.id, interested: true, interest_count: 3 });
+    send.mockResolvedValue({ kind: "conflict", state: serverState(7, true) });
     render(<EventDetailScreen eventId={initialEvent.id} />);
     await act(async () => {
       fireEvent.click(screen.getAllByRole("button", { name: "Retirer de mon agenda" })[0]!);
@@ -342,8 +352,9 @@ function setVisibility(state: DocumentVisibilityState) {
 
 describe("EVENTS-PAST-01 — compte à rebours, minuterie et focus", () => {
   beforeEach(() => {
-    apiMock.events.toggleInterest.mockReset();
-    patchSpy.mockReset();
+    read.mockReset().mockResolvedValue({ kind: "state", state: serverState(5, true) });
+    send.mockReset();
+    syncSpy.mockClear();
     currentUser = { id: "u1" };
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     vi.setSystemTime(NOW);
@@ -487,7 +498,7 @@ describe("EVENTS-PAST-01 — compte à rebours, minuterie et focus", () => {
 
   it("retrait demandé puis confirmé : le focus passe à « Retiré de votre agenda. »", async () => {
     initialEvent = fixture({ interested_by_me: true });
-    apiMock.events.toggleInterest.mockResolvedValue({ event_id: initialEvent.id, interested: false, interest_count: 2 });
+    send.mockResolvedValue(confirmed(false));
     render(<EventDetailScreen eventId={initialEvent.id} />);
     const bouton = screen.getAllByRole("button", { name: "Retirer de mon agenda" })[0]!;
     bouton.focus();
@@ -500,7 +511,7 @@ describe("EVENTS-PAST-01 — compte à rebours, minuterie et focus", () => {
 
   it("retrait en échec : le focus reste sur le bouton « Retirer de mon agenda »", async () => {
     initialEvent = fixture({ interested_by_me: true });
-    apiMock.events.toggleInterest.mockRejectedValue(new Error("réseau"));
+    send.mockResolvedValue({ kind: "unknown" });
     render(<EventDetailScreen eventId={initialEvent.id} />);
     const bouton = screen.getAllByRole("button", { name: "Retirer de mon agenda" })[0]!;
     bouton.focus();

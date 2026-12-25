@@ -3,7 +3,6 @@
 import type {
   CommentCreatePayload,
   CommentListResponse,
-  EventInterestToggleResponse,
   FeedComment,
   FeedListParams,
   FeedPost,
@@ -21,8 +20,11 @@ import { OfferFeedCard } from "@/components/feed/offer-feed-card";
 import { OrganizationPostCard } from "@/components/feed/organization-post-card";
 import { PublicationDeleteDialog } from "@/components/feed/publication-delete-dialog";
 import { usePublicationDeletion } from "@/hooks/use-publication-deletion";
+import { useEventInterest, type EventInterest } from "@/hooks/use-event-interest";
 import { useYunicityApi } from "@/hooks/use-yunicity-api";
 import { useAuth } from "@/lib/auth/auth-provider";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
+import type { EventInterestStore } from "@/lib/events/event-interest-store";
 
 function feedCardVariant(
   post: FeedPost,
@@ -39,7 +41,7 @@ function FeedCardBody({
   currentUserId,
   onReport,
   onDelete,
-  onToggleEventInterest,
+  eventInterest,
 }: {
   post: FeedPost;
   currentUserId: string | null;
@@ -51,7 +53,7 @@ function FeedCardBody({
    * carte dont l'entite source resterait, ce qui n'est pas le geste demande.
    */
   onDelete?: () => void;
-  onToggleEventInterest?: () => Promise<void>;
+  eventInterest: EventInterest;
 }) {
   if (post.type === "offer") {
     return <OfferFeedCard post={post} currentUserId={currentUserId} onReport={onReport} />;
@@ -62,7 +64,7 @@ function FeedCardBody({
         post={post}
         currentUserId={currentUserId}
         onReport={onReport}
-        onToggleEventInterest={onToggleEventInterest}
+        interest={eventInterest}
       />
     );
   }
@@ -89,15 +91,16 @@ function FeedCardBody({
  * de publication (dont événement, offre et vidéo, absentes de la baseline QA)
  * n'étaient donc prouvables nulle part.
  *
- * Le contrat ci-dessous est le PLUS PETIT utile : quatre méthodes et un
- * identifiant, relevés par lecture du corps de la carte. Injecter les providers
+ * Le contrat ci-dessous est le PLUS PETIT utile : trois méthodes, le registre
+ * d'intérêt et un identifiant, relevés par lecture du corps de la carte. Injecter les providers
  * entiers aurait fait dépendre la vue de surfaces qu'elle n'utilise pas.
  */
 export type FeedCardDependencies = {
   listComments: (postId: string, params: FeedListParams) => Promise<CommentListResponse>;
   createComment: (postId: string, payload: CommentCreatePayload) => Promise<FeedComment>;
   deleteComment: (commentId: string) => Promise<void>;
-  toggleEventInterest: (eventId: string) => Promise<EventInterestToggleResponse>;
+  /** Registre d'intérêt de la session (PRD-EVENT-INTEREST-01) ; `null` : aucun compte connecté. */
+  eventInterest: EventInterestStore | null;
   /** Identité du lecteur — sert uniquement à autoriser la suppression d'un commentaire. */
   currentUserId: string | null;
 };
@@ -123,16 +126,17 @@ export function FeedCard(props: {
 }) {
   const api = useYunicityApi();
   const { user } = useAuth();
+  const eventInterest = useEventInterestStore();
 
   const dependencies: FeedCardDependencies = useMemo(
     () => ({
       listComments: (postId, params) => api.listFeedComments(postId, params),
       createComment: (postId, payload) => api.createFeedComment(postId, payload),
       deleteComment: (commentId) => api.deleteFeedComment(commentId),
-      toggleEventInterest: (eventId) => api.toggleEventInterest(eventId),
+      eventInterest,
       currentUserId: user?.id ?? null,
     }),
-    [api, user?.id],
+    [api, eventInterest, user?.id],
   );
 
   return <FeedCardWithDependencies {...props} dependencies={dependencies} />;
@@ -183,6 +187,12 @@ export function FeedCardWithDependencies({
   );
   const deletion = usePublicationDeletion({ deletePost });
 
+  const eventInterest = useEventInterest(dependencies.eventInterest, {
+    eventId: initialPost.event?.local_event_id ?? null,
+    interested: initialPost.event?.interested_by_me ?? false,
+    origin: initialPost,
+  });
+
   const [commentsOpen, setCommentsOpen] = useState(openCommentsByDefault);
   const [comments, setComments] = useState<FeedComment[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
@@ -221,23 +231,6 @@ export function FeedCardWithDependencies({
     await dependencies.deleteComment(commentId);
     await loadComments();
     setPost((prev) => ({ ...prev, comment_count: Math.max(0, prev.comment_count - 1) }));
-  }
-
-  async function toggleEventInterest() {
-    const eventId = post.event?.local_event_id;
-    if (!eventId) {
-      return;
-    }
-    const result = await dependencies.toggleEventInterest(eventId);
-    setPost((prev) => {
-      if (!prev.event) {
-        return prev;
-      }
-      return {
-        ...prev,
-        event: { ...prev.event, interested_by_me: result.interested },
-      };
-    });
   }
 
   /*
@@ -289,9 +282,7 @@ export function FeedCardWithDependencies({
           currentUserId={dependencies.currentUserId}
           onReport={(reason) => onReport(post.id, reason)}
           onDelete={onDeletePost ? () => deletion.request(post) : undefined}
-          onToggleEventInterest={
-            post.type === "event" && post.event ? () => toggleEventInterest() : undefined
-          }
+          eventInterest={eventInterest}
         />
       </FeedCardShell>
       <PublicationDeleteDialog deletion={deletion} />

@@ -515,6 +515,7 @@ export type {
 } from "./post-composer";
 
 export type {
+  EventInterestState,
   EventInterestToggleResponse,
   LocalEvent,
   LocalEventCreatePayload,
