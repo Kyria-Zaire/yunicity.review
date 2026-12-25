@@ -7,11 +7,11 @@ import type {
   PartnerOfferPublic,
   Tribe,
 } from "@yunicity/types";
-import { filterAgendaUpcomingEvents } from "@yunicity/utils";
+import { filterAgendaUpcomingEvents, keepOfficialSectors } from "@yunicity/utils";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useYunicityApi } from "@/hooks/use-yunicity-api";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useLatestLoad, useSessionAudience } from "@/lib/auth/session-policy";
 
 export type NeighborhoodsPortalContextState = {
   city: string;
@@ -26,10 +26,18 @@ export type NeighborhoodsPortalContextState = {
 };
 
 const DEFAULT_CITY = "Reims";
+/** 12 secteurs + 3 fusionnés encore actifs en QA (15 lignes) avant `keepOfficialSectors`. */
+const NEIGHBORHOOD_PORTAL_PAGE_SIZE = 24;
 
+/**
+ * AUTH-REFRESH-ACCOUNT-SWITCH-01 — politique de session commune (`session-policy.ts`) pour les
+ * routes optionnelles `/events` et `/tribes` ; les autres appels (quartiers, lieux, offres) sont
+ * publics par contrat et inchangés.
+ */
 export function useNeighborhoodsPortalContext(initialCity?: string): NeighborhoodsPortalContextState {
   const api = useYunicityApi();
-  const { user } = useAuth();
+  const { audience, user } = useSessionAudience();
+  const beginLoad = useLatestLoad();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [neighborhoods, setNeighborhoods] = useState<Neighborhood[]>([]);
@@ -44,21 +52,40 @@ export function useNeighborhoodsPortalContext(initialCity?: string): Neighborhoo
   );
 
   const load = useCallback(async () => {
+    const isCurrent = beginLoad();
     setLoading(true);
     setError(false);
+    if (audience === "wait" || (audience === "personalized" && user === null)) {
+      return;
+    }
+    if (audience === "undetermined") {
+      setEvents([]);
+      setTribes([]);
+      setError(true);
+      setLoading(false);
+      return;
+    }
+    const visitor = audience === "public";
     try {
       const results = await Promise.allSettled([
-        api.neighborhoods.listNeighborhoods({ city, page_size: 24 }),
-        api.events.listEvents({ city }),
+        api.neighborhoods.listNeighborhoods({ city, page_size: NEIGHBORHOOD_PORTAL_PAGE_SIZE }),
+        visitor ? api.events.listEventsPublic({ city }) : api.events.listEvents({ city }),
         api.listCulturalPlaces({ city, limit: 48 }),
-        api.tribes.listTribes({ city, page_size: 8 }),
+        visitor
+          ? api.tribes.listTribesPublic({ city, page_size: 8 })
+          : api.tribes.listTribes({ city, page_size: 8 }),
         api.fetchPublicPartnerOffers({ city, limit: 8 }),
       ]);
+      if (!isCurrent()) {
+        return;
+      }
 
       const [hoodsRes, eventsRes, placesRes, tribesRes, offersRes] = results;
 
       if (hoodsRes.status === "fulfilled") {
-        setNeighborhoods(hoodsRes.value.items.filter((hood) => hood.is_active));
+        // Ni plus ni moins que les 12 secteurs officiels : un environnement dont la base n'a
+        // pas rejoué le seed catalog renvoie encore les 3 quartiers fusionnés comme actifs.
+        setNeighborhoods(keepOfficialSectors(hoodsRes.value.items));
       } else {
         setNeighborhoods([]);
       }
@@ -87,11 +114,15 @@ export function useNeighborhoodsPortalContext(initialCity?: string): Neighborhoo
         setPassportOffers([]);
       }
     } catch {
-      setError(true);
+      if (isCurrent()) {
+        setError(true);
+      }
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+      }
     }
-  }, [api, city]);
+  }, [api, audience, beginLoad, city, user]);
 
   useEffect(() => {
     void load();

@@ -15,7 +15,7 @@ export class WeatherApi extends ApiClientBase {
     if (params.city) search.set("city", params.city);
 
     const qs = search.toString();
-    return this.getJson<WeatherCurrent>(`/weather/current${qs ? `?${qs}` : ""}`);
+    return this.getPublicJson<WeatherCurrent>(`/weather/current${qs ? `?${qs}` : ""}`);
   }
 }
 

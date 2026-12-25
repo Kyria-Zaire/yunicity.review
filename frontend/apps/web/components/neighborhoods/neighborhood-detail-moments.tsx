@@ -1,7 +1,9 @@
 "use client";
 
 import { CulturalImage } from "@/components/culture/cultural-image";
-import { useYunicityApi } from "@/hooks/use-yunicity-api";
+import { EventInterestNotice } from "@/components/events/event-interest-notice";
+import { useEventInterest } from "@/hooks/use-event-interest";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
 import type { CulturalPlaceListItem, LocalEvent } from "@yunicity/types";
 import {
   EVENT_INTEREST_SAVED,
@@ -16,7 +18,6 @@ import {
   resolveEventHeroImage,
 } from "@yunicity/utils";
 import Link from "next/link";
-import { useState } from "react";
 
 type NeighborhoodDetailMomentsProps = {
   events: LocalEvent[];
@@ -70,21 +71,13 @@ function MomentCompactCard({
   culturalPlaces: CulturalPlaceListItem[];
   onInterestChange?: (eventId: string, interested: boolean) => void;
 }) {
-  const api = useYunicityApi();
-  const [interested, setInterested] = useState(event.interested_by_me);
-  const [toggling, setToggling] = useState(false);
+  const interest = useEventInterest(
+    useEventInterestStore(),
+    { eventId: event.id, interested: event.interested_by_me, interestCount: event.interest_count, origin: event },
+    (interested) => onInterestChange?.(event.id, interested),
+  );
+  const { interested } = interest;
   const imageUrl = resolveEventHeroImage(event, culturalPlaces);
-
-  async function handleInterest() {
-    setToggling(true);
-    try {
-      const result = await api.events.toggleInterest(event.id);
-      setInterested(result.interested);
-      onInterestChange?.(event.id, result.interested);
-    } finally {
-      setToggling(false);
-    }
-  }
 
   return (
     <article className="flex gap-3 overflow-hidden rounded-2xl border border-neutral-200/90 bg-white p-3 transition hover:border-neutral-300 hover:shadow-sm">
@@ -115,13 +108,14 @@ function MomentCompactCard({
           </Link>
           <button
             type="button"
-            disabled={toggling}
-            onClick={() => void handleInterest()}
+            disabled={interest.busy}
+            onClick={() => interest.choose(!interested)}
             className="rounded-lg border border-neutral-200 px-3 py-1.5 text-xs font-medium text-neutral-600 hover:border-yunicity-primary/30 disabled:opacity-60"
           >
             {interested ? EVENT_INTEREST_SAVED : NEIGHBORHOOD_DETAIL_MOMENT_INTEREST}
           </button>
         </div>
+        <EventInterestNotice interest={interest} />
       </div>
     </article>
   );

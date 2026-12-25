@@ -8,9 +8,10 @@ import {
 } from "@yunicity/utils";
 import { MapPin, Star } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
 
-import { useYunicityApi } from "@/hooks/use-yunicity-api";
+import { EventInterestNotice } from "@/components/events/event-interest-notice";
+import { useEventInterest } from "@/hooks/use-event-interest";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
 import { formatFeedEventInterestLabel, formatFeedFeaturedEventScheduleLabel } from "@/lib/feed/feed-evening-events";
 
 type FeedDesktopFeaturedEventCardProps = {
@@ -56,26 +57,17 @@ export function FeedDesktopFeaturedEventCard({
   className = "",
   markPrimarySurface = false,
 }: FeedDesktopFeaturedEventCardProps) {
-  const api = useYunicityApi();
-  const [interestLoading, setInterestLoading] = useState(false);
-  const [interested, setInterested] = useState(event.interested_by_me);
-  const [interestCount, setInterestCount] = useState(event.interest_count ?? 0);
+  const interest = useEventInterest(useEventInterestStore(), {
+    eventId: event.id,
+    interested: event.interested_by_me,
+    interestCount: event.interest_count,
+    origin: event,
+  });
+  const { interested, interestCount } = interest;
 
   const imageUrl = resolveFeaturedCarouselEventImage(event);
   const scheduleLabel = formatFeedFeaturedEventScheduleLabel(event);
   const eventHref = `/events/${event.id}`;
-
-  async function handleToggleInterest() {
-    if (interestLoading) return;
-    setInterestLoading(true);
-    try {
-      const result = await api.toggleEventInterest(event.id);
-      setInterested(result.interested);
-      setInterestCount(result.interest_count);
-    } finally {
-      setInterestLoading(false);
-    }
-  }
 
   return (
     <section
@@ -145,8 +137,8 @@ export function FeedDesktopFeaturedEventCard({
           <div className="mt-auto flex items-center gap-2 pt-5">
             <button
               type="button"
-              disabled={interestLoading}
-              onClick={() => void handleToggleInterest()}
+              disabled={interest.busy}
+              onClick={() => interest.choose(!interested)}
               aria-pressed={interested}
               data-feed-publication-action="event-interest-primary"
               className={`inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-xl border px-4 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-yunicity-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
@@ -170,6 +162,7 @@ export function FeedDesktopFeaturedEventCard({
               <IconBookmark filled={interested} />
             </Link>
           </div>
+          <EventInterestNotice interest={interest} />
         </div>
       </article>
     </section>

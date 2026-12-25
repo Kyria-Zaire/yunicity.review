@@ -24,6 +24,7 @@ from app.api.v1 import (
     creators_public,
     cultural_places,
     discussions,
+    event_interest,
     events,
     feed,
     health,
@@ -40,6 +41,7 @@ from app.api.v1 import (
     passport_me,
     posts,
     profile,
+    profile_media,
     rbac_validation,
     scan,
     search,
@@ -57,6 +59,7 @@ api_router = APIRouter()
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
 api_router.include_router(profile.router)
+api_router.include_router(profile_media.router)
 api_router.include_router(organizations.router)
 api_router.include_router(partner_leads.router)
 api_router.include_router(partners.router)
@@ -80,6 +83,7 @@ api_router.include_router(admin_local_events.router)
 api_router.include_router(admin_neighborhood_contributions.router)
 api_router.include_router(admin_neighborhoods.router)
 api_router.include_router(events.router)
+api_router.include_router(event_interest.router)
 api_router.include_router(neighborhood_contributions_me.router)
 api_router.include_router(neighborhoods.router)
 api_router.include_router(tribes.router)

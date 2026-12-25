@@ -54,6 +54,14 @@ export interface EventInterestToggleResponse {
   interest_count: number;
 }
 
+/** État d'intérêt du compte connecté (PRD-EVENT-INTEREST-01). */
+export interface EventInterestState extends EventInterestToggleResponse {
+  /** Comparable seulement à génération égale. */
+  revision: number;
+  /** Opaque : se compare uniquement par égalité. */
+  generation: string;
+}
+
 export interface FeedEventMeta {
   local_event_id: string;
   starts_at: string;

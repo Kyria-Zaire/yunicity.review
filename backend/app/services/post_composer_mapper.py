@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 
 from app.core.post_composer_constants import PostFormat, PostVisibility
 from app.models.post import Post
@@ -14,6 +15,7 @@ from app.schemas.post import (
     PostMediaTypeLiteral,
     PostPollInput,
 )
+from app.services.story_media.image_dimensions import DisplaySize
 
 
 def _parse_uuid_list(raw: list[str] | list[object] | None) -> list[uuid.UUID]:
@@ -28,13 +30,13 @@ def _parse_uuid_list(raw: list[str] | list[object] | None) -> list[uuid.UUID]:
     return result
 
 
-def _parse_media_urls(raw: list[dict[str, str]] | None) -> list[PostMediaItemInput]:
+def _parse_media_urls(raw: list[dict[str, str | int]] | None) -> list[PostMediaItemInput]:
     if not raw:
         return []
     items: list[PostMediaItemInput] = []
     for entry in raw:
         url = entry.get("url")
-        if not url:
+        if not isinstance(url, str) or not url:
             continue
         raw_media_type = entry.get("media_type", "image")
         media_type: PostMediaTypeLiteral = "video" if raw_media_type == "video" else "image"
@@ -102,8 +104,17 @@ def to_composer_meta_response(post: Post) -> PostComposerMetaResponse | None:
     )
 
 
-def apply_composer_create_payload(post: Post, payload: PostCreateRequest) -> None:
-    """Persist composer fields from PostCreateRequest onto a new Post."""
+def apply_composer_create_payload(
+    post: Post,
+    payload: PostCreateRequest,
+    *,
+    display_sizes: Mapping[str, DisplaySize] | None = None,
+) -> None:
+    """Persist composer fields from PostCreateRequest onto a new Post.
+
+    `display_sizes` (MEDIA-03) : dimensions ÉTABLIES PAR LE SERVEUR à l'envoi, par URL
+    de photo. Le client n'en fournit jamais — le schéma les ignorerait.
+    """
     post.post_visibility = payload.visibility.value
     post.post_format = payload.post_format.value if payload.post_format else None
     post.allow_comments = payload.allow_comments
@@ -118,9 +129,16 @@ def apply_composer_create_payload(post: Post, payload: PostCreateRequest) -> Non
 
     media_items = payload.media_urls
     if media_items:
-        post.media_urls = [
-            {"url": item.url, "media_type": item.media_type} for item in media_items
-        ]
+        sizes = display_sizes or {}
+        entries: list[dict[str, str | int]] = []
+        for item in media_items:
+            entry: dict[str, str | int] = {"url": item.url, "media_type": item.media_type}
+            size = sizes.get(item.url) if item.media_type == "image" else None
+            if size is not None:
+                entry["width"] = size.width
+                entry["height"] = size.height
+            entries.append(entry)
+        post.media_urls = entries
         post.media_url = media_items[0].url
     elif payload.media_url:
         post.media_url = payload.media_url

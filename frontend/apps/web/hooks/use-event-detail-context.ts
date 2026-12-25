@@ -18,7 +18,7 @@ import {
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { useYunicityApi } from "@/hooks/use-yunicity-api";
-import { useAuth } from "@/lib/auth/auth-provider";
+import { useLatestLoad, useSessionAudience } from "@/lib/auth/session-policy";
 
 export type EventDetailContextState = {
   loading: boolean;
@@ -35,14 +35,19 @@ export type EventDetailContextState = {
   passportOffers: PartnerOfferPublic[];
   savedEvents: LocalEvent[];
   culturalPlaces: CulturalPlaceListItem[];
-  patchEvent: (patch: Partial<LocalEvent>) => void;
   syncPlanningAfterInterest: (interested: boolean, eventSnapshot: LocalEvent) => Promise<void>;
   reload: () => void;
 };
 
+/**
+ * AUTH-REFRESH-ACCOUNT-SWITCH-01 — politique de session commune (`session-policy.ts`) pour
+ * `GET /events/{id}`, `/events` et `/tribes` (routes optionnelles) ; extras personnels réservés à
+ * une session confirmée ; réponse périmée ignorée.
+ */
 export function useEventDetailContext(eventId: string): EventDetailContextState {
   const api = useYunicityApi();
-  const { user } = useAuth();
+  const { audience, user } = useSessionAudience();
+  const beginLoad = useLatestLoad();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [isCancelled, setIsCancelled] = useState(false);
@@ -56,13 +61,29 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
   const [passportOffers, setPassportOffers] = useState<PartnerOfferPublic[]>([]);
 
   const load = useCallback(async () => {
+    const isCurrent = beginLoad();
     setLoading(true);
     setError(false);
     setIsCancelled(false);
     setIsNotFound(false);
+    if (audience === "wait" || (audience === "personalized" && user === null)) {
+      return;
+    }
+    if (audience === "undetermined") {
+      setEvent(null);
+      setError(true);
+      setLoading(false);
+      return;
+    }
+    const visitor = audience === "public";
 
     try {
-      const detail = await api.events.getEvent(eventId);
+      const detail = visitor
+        ? await api.events.getEventPublic(eventId)
+        : await api.events.getEvent(eventId);
+      if (!isCurrent()) {
+        return;
+      }
       setEvent(detail);
       const activeCity = detail.city.trim() || user?.city?.trim() || "Reims";
 
@@ -74,18 +95,25 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
         Promise<unknown>,
         Promise<unknown>?,
       ] = [
-        api.events.listEvents({ city: activeCity }),
+        visitor
+          ? api.events.listEventsPublic({ city: activeCity })
+          : api.events.listEvents({ city: activeCity }),
         api.neighborhoods.listNeighborhoods({ city: activeCity, page_size: 12 }),
         api.listCulturalPlaces({ city: activeCity, featured: true, limit: 16 }),
-        api.tribes.listTribes({ city: activeCity, page_size: 6 }),
+        visitor
+          ? api.tribes.listTribesPublic({ city: activeCity, page_size: 6 })
+          : api.tribes.listTribes({ city: activeCity, page_size: 6 }),
         api.fetchPublicPartnerOffers({ city: activeCity, limit: 8 }),
       ];
 
-      if (user) {
+      if (!visitor && user) {
         requests.push(api.events.listSavedEvents());
       }
 
       const results = await Promise.allSettled(requests);
+      if (!isCurrent()) {
+        return;
+      }
       const [eventsRes, hoodsRes, cultureRes, tribesRes, offersRes, savedRes] = results;
 
       if (eventsRes.status === "fulfilled") {
@@ -132,6 +160,9 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
         setSavedEvents([]);
       }
     } catch (err) {
+      if (!isCurrent()) {
+        return;
+      }
       setEvent(null);
       if (isEventCancelledError(err)) {
         setIsCancelled(true);
@@ -147,9 +178,11 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
         setError(true);
       }
     } finally {
-      setLoading(false);
+      if (isCurrent()) {
+        setLoading(false);
+      }
     }
-  }, [api, eventId, user]);
+  }, [api, audience, beginLoad, eventId, user]);
 
   useEffect(() => {
     void load();
@@ -171,10 +204,6 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
     () => (event ? resolveEventNeighborhoodContext(event, neighborhoods) : null),
     [event, neighborhoods],
   );
-
-  const patchEvent = useCallback((patch: Partial<LocalEvent>) => {
-    setEvent((prev) => (prev ? { ...prev, ...patch } : null));
-  }, []);
 
   const syncPlanningAfterInterest = useCallback(
     async (interested: boolean, eventSnapshot: LocalEvent) => {
@@ -218,7 +247,6 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
     passportOffers,
     savedEvents,
     culturalPlaces,
-    patchEvent,
     syncPlanningAfterInterest,
     reload: load,
   };
