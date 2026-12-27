@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.core.config import get_settings
@@ -307,15 +306,6 @@ async def test_success_and_conflict_are_never_cached(new_interest: NewInterest) 
     responses = [await api.get(), await api.put(0), await api.put(0), await api.delete(1)]
     assert [r.status_code for r in responses] == [200, 200, 409, 200]
     assert {r.headers["cache-control"] for r in responses} == {NO_STORE}
-
-
-async def test_finished_event_still_accepts_commands(new_interest: NewInterest) -> None:
-    """T17."""
-    past = datetime.now(UTC) - timedelta(days=2)
-    api = await new_interest(starts_at=past, ends_at=past + timedelta(hours=2))
-    assert _state(await api.put(0)) == (200, True, 1)
-    assert _state(await api.delete(1)) == (200, False, 2)
-    assert _state(await api.get()) == (200, False, 2)
 
 
 async def test_event_rejected_then_approved_keeps_its_revision(new_interest: NewInterest) -> None:

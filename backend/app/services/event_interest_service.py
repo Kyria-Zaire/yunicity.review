@@ -2,18 +2,23 @@
 
 A command is applied only if it carries the current generation and revision. An accepted
 command therefore invalidates every command issued before it, however late it arrives.
+
+Once the event has ended, interest can only be withdrawn (EVENTS-PAST-SERVER-01).
 """
 
 from __future__ import annotations
 
 import uuid
+from datetime import UTC, datetime
 
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError
 from app.core.event_interest_constants import EVENT_INTEREST_NO_STORE
+from app.core.local_event_timing import LocalEventTimeStatus, resolve_time_status
 from app.db.event_interest_barrier import is_barrier_refusal
+from app.models.local_event import LocalEvent
 from app.models.user import User
 from app.repositories.event_interest_repository import EventInterestRepository, InterestState
 from app.repositories.local_event_repository import LocalEventRepository
@@ -37,6 +42,17 @@ def toggle_retired() -> AppError:
         detail="Cette version n'est plus à jour. Rechargez la page pour modifier votre choix.",
         headers={"Allow": "GET, PUT, DELETE", **EVENT_INTEREST_NO_STORE},
     )
+
+
+def _refuse_if_ended(event: LocalEvent) -> None:
+    """Not a 409: clients read a 409 as a conflict that carries the current state."""
+    status = resolve_time_status(event.starts_at, event.ends_at, datetime.now(UTC))
+    if status is LocalEventTimeStatus.ENDED:
+        raise AppError(
+            status_code=422,
+            code="EVENT_ENDED",
+            detail="Cet événement est terminé.",
+        )
 
 
 def _response(event_id: uuid.UUID, state: InterestState) -> EventInterestStateResponse:
@@ -70,7 +86,10 @@ class EventInterestService:
         expected_generation: uuid.UUID,
     ) -> EventInterestStateResponse:
         user_id = user.id
-        await self._events.require_public_event(event_id)
+        event = await self._events.require_public_event(event_id)
+        if interested:
+            # Before the lock, which creates the revision row.
+            _refuse_if_ended(event)
         await self._interests.lock_pair(user_id=user_id, event_id=event_id)
         current = await self._read_state(user_id, event_id)
         if (current.generation, current.revision) != (expected_generation, expected_revision):

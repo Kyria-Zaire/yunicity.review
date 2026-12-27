@@ -49,7 +49,8 @@ export function EventInterestWaits({ interest }: { interest: EventInterest }) {
  * Issue d'une demande qui n'est pas simplement confirmée. « Vérifier l'état » lit ; « Réessayer »
  * renvoie la même demande ; seul un geste déclenche l'un ou l'autre.
  *
- * `canAdd` : faux sur un événement terminé, où l'ajout n'est plus proposé (EVENTS-PAST-01).
+ * `canAdd` : faux sur un événement terminé (EVENTS-PAST-01). L'ajout n'y est plus proposé ni
+ * relancé : un ajout incertain peut seulement être vérifié (EVENTS-PAST-SERVER-01).
  */
 export function EventInterestNotice({
   interest,
@@ -77,12 +78,12 @@ export function EventInterestNotice({
           <button type="button" onClick={checkSuspended ? undefined : interest.check} aria-disabled={interest.checking || checkSuspended} className={ACTION}>
             {interest.checking ? EVENT_INTEREST_CHECKING : EVENT_INTEREST_CHECK}
           </button>
-          {unconfirmed ? (
+          {unconfirmed && (canAdd || interest.wanted !== true) ? (
             <button type="button" onClick={attemptSuspended ? undefined : interest.retry} aria-disabled={attemptSuspended} className={ACTION}>
               {EVENT_INTEREST_RETRY}
             </button>
           ) : null}
-          {unconfirmed && (canAdd || interest.wanted === true) ? (
+          {unconfirmed && canAdd ? (
             <button type="button" onClick={attemptSuspended ? undefined : interest.changeMind} aria-disabled={attemptSuspended} className={ACTION}>
               {EVENT_INTEREST_CHANGE_MIND}
             </button>

@@ -18,6 +18,7 @@ from app.core.local_event_constants import (
     MVP_LOCAL_EVENT_TYPES,
     LocalEventModerationStatus,
 )
+from app.core.local_event_timing import describe_timing
 from app.core.local_event_workflow import assert_event_transition_allowed
 from app.core.organization_constants import VerificationStatus
 from app.core.partner_constants import PUBLIC_PARTNER_STATUSES, PartnerStatus
@@ -601,6 +602,7 @@ class LocalEventService:
                 partner_status=p_status,
                 created_at=org.created_at,
             )
+        timing = describe_timing(event.starts_at, event.ends_at, datetime.now(UTC))
         return LocalEventResponse(
             id=event.id,
             organization_id=event.organization_id,
@@ -611,6 +613,9 @@ class LocalEventService:
             district=event.district,
             starts_at=event.starts_at,
             ends_at=event.ends_at,
+            time_status=timing.time_status,
+            effective_ends_at=timing.effective_ends_at,
+            server_time=timing.server_time,
             timezone=event.timezone,
             location_name=event.location_name,
             address=event.address,

@@ -15,6 +15,9 @@ export interface LocalEventOrganization {
   created_at?: string | null;
 }
 
+/** Statut décidé par le serveur au moment de sa réponse (EVENTS-PAST-SERVER-01). */
+export type LocalEventTimeStatus = "upcoming" | "ongoing" | "ended";
+
 export interface LocalEvent {
   id: string;
   organization_id: string | null;
@@ -25,6 +28,14 @@ export interface LocalEvent {
   district: string | null;
   starts_at: string;
   ends_at: string | null;
+  /**
+   * Décidé par le serveur à `server_time`, et prioritaire sur l'heure de l'appareil. Ces trois champs
+   * vont ensemble, dates en UTC ; ils sont absents d'une API antérieure à EVENTS-PAST-SERVER-01.
+   */
+  time_status?: LocalEventTimeStatus;
+  /** Fin retenue par le serveur, toujours renseignée, même quand `ends_at` est vide. */
+  effective_ends_at?: string;
+  server_time?: string;
   timezone: string;
   location_name: string;
   address: string | null;

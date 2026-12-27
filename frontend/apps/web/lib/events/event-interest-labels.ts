@@ -20,6 +20,7 @@ const FAILURE_MESSAGES: Record<string, string> = {
   EVENT_INTEREST_LIMITER_UNAVAILABLE: "Cette action n’est pas disponible pour le moment.",
   EVENT_NOT_FOUND: "Cet événement n’est plus disponible.",
   EVENT_CANCELLED: "Cet événement a été annulé.",
+  EVENT_ENDED: "Cet événement est terminé.",
   ACCOUNT_SUSPENDED: "Votre compte ne permet pas cette action.",
   ACCOUNT_PENDING_DELETION: "Votre compte ne permet pas cette action.",
 };

@@ -524,6 +524,7 @@ export type {
   LocalEventManagementListParams,
   LocalEventManagementListResponse,
   LocalEventOrganization,
+  LocalEventTimeStatus,
   LocalEventUpdatePayload,
   PartnerEventsParams,
 } from "./local-event";

@@ -21,14 +21,15 @@ import {
 } from "@yunicity/utils";
 import { useMemo, useState } from "react";
 
-function endedRemovalStatus({ status, interested }: EventInterest, asked: boolean): EventEndedRemovalStatus {
+function endedRemovalStatus({ status, interested, wanted }: EventInterest, asked: boolean): EventEndedRemovalStatus {
   switch (status) {
     case "idle":
       return asked && !interested ? "removed" : "idle";
     case "pending":
       return "pending";
     case "not-saved":
-      return "error";
+      // Un ajout refusé n'est pas un échec de retrait.
+      return wanted === true ? "idle" : "error";
     default:
       return "unconfirmed";
   }
@@ -42,7 +43,6 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
   const [removalAsked, setRemovalAsked] = useState<{ eventId: string; store: unknown } | null>(null);
 
   const loaded = context.event;
-  const timing = useEventDetailTiming(loaded?.starts_at ?? null, loaded?.ends_at ?? null);
   const interest = useEventInterest(
     store,
     {
@@ -60,6 +60,8 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
       });
     },
   );
+  const endRefusal = interest.failure?.code === "EVENT_ENDED" ? interest.failure : null;
+  const timing = useEventDetailTiming(loaded, endRefusal);
   const { interested, interestCount } = interest;
   const event = useMemo(
     () => loaded && { ...loaded, interested_by_me: interested, interest_count: interestCount },
@@ -73,7 +75,11 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
 
   const participate = () => interest.choose(true);
   const toggleInterest = () => interest.choose(!interest.interested);
-  const interestNotice = <EventInterestNotice interest={interest} />;
+  // Une lecture plus récente a démenti la fin : ce motif de refus n'a plus cours.
+  const endRefusalOutdated = endRefusal !== null && timing.status !== "ended";
+  const interestNotice = (
+    <EventInterestNotice interest={endRefusalOutdated ? { ...interest, failure: null } : interest} />
+  );
 
   /**
    * EVENTS-PAST-01 — retrait d'un événement terminé. Le succès n'est annoncé que si le

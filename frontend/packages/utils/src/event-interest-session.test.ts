@@ -130,6 +130,7 @@ describe("commande d'intérêt : ce que la réponse permet de conclure", () => {
     [403, "ACCOUNT_SUSPENDED"],
     [404, "EVENT_NOT_FOUND"],
     [410, "EVENT_CANCELLED"],
+    [422, "EVENT_ENDED"],
     [422, "UNKNOWN_ERROR"],
     [429, "RATE_LIMITED"],
     [503, "EVENT_INTEREST_NOT_ENABLED"],
