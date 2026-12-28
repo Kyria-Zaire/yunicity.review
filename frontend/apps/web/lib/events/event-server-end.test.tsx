@@ -190,7 +190,7 @@ describe.each(SKEWS)("appareil %s", (_label, offset) => {
     expect(gets()).toBe(0);
     await wait(1);
     await wait(3_000);
-    expect(getEventPublic.mock.calls).toEqual([[EVENT_ID]]);
+    expect(getEventPublic.mock.calls.map(([id]) => id)).toEqual([EVENT_ID]);
     expect(endedNotices()).toBe(3);
     expect(buttons("Participer")).toHaveLength(0);
     await wait(HOUR);

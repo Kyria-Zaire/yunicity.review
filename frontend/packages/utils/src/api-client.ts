@@ -13,8 +13,8 @@ export class ApiClientBase {
     return `${base}/api/v1${normalized}`;
   }
 
-  protected async getJson<T>(segment: string): Promise<T> {
-    const response = await this.client.fetch(this.apiPath(segment), { method: "GET" });
+  protected async getJson<T>(segment: string, init: Pick<RequestInit, "signal"> = {}): Promise<T> {
+    const response = await this.client.fetch(this.apiPath(segment), { method: "GET", ...init });
     return this.readJson<T>(response);
   }
 
@@ -23,8 +23,8 @@ export class ApiClientBase {
    * contrat serveur confirme l'absence d'authentification ET de personnalisation (inventaire
    * `INVENTAIRE-E1-skipAuth.md`). Jamais pour une route à authentification optionnelle.
    */
-  protected async getPublicJson<T>(segment: string): Promise<T> {
-    const response = await this.client.fetchPublic(this.apiPath(segment), { method: "GET" });
+  protected async getPublicJson<T>(segment: string, init: Pick<RequestInit, "signal"> = {}): Promise<T> {
+    const response = await this.client.fetchPublic(this.apiPath(segment), { method: "GET", ...init });
     return this.readJson<T>(response);
   }
 

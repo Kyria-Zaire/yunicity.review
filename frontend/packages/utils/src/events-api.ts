@@ -40,16 +40,16 @@ export class EventsApi extends ApiClientBase {
     return this.getPublicJson<LocalEventListResponse>(eventsListSegment(params));
   }
 
-  getEvent(eventId: string): Promise<LocalEvent> {
-    return this.getJson<LocalEvent>(eventDetailSegment(eventId));
+  getEvent(eventId: string, signal?: AbortSignal): Promise<LocalEvent> {
+    return this.getJson<LocalEvent>(eventDetailSegment(eventId), { signal });
   }
 
   /**
    * AUTH-REFRESH-ACCOUNT-SWITCH-01 — `GET /events/{id}` (authentification OPTIONNELLE) en voie
    * publique explicite, pour un visiteur CONFIRMÉ par le fournisseur seulement.
    */
-  getEventPublic(eventId: string): Promise<LocalEvent> {
-    return this.getPublicJson<LocalEvent>(eventDetailSegment(eventId));
+  getEventPublic(eventId: string, signal?: AbortSignal): Promise<LocalEvent> {
+    return this.getPublicJson<LocalEvent>(eventDetailSegment(eventId), { signal });
   }
 
   listSavedEvents(): Promise<LocalEventListResponse> {

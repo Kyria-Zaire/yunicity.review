@@ -15,6 +15,7 @@ const { reloadPage } = vi.hoisted(() => ({ reloadPage: vi.fn() }));
 vi.mock("@/lib/auth/reload-page", () => ({ reloadPage }));
 
 import { useEventDetailContext } from "@/hooks/use-event-detail-context";
+import { useEventReads } from "@/hooks/use-event-reads";
 import { useMapCulturalPlaces } from "@/hooks/use-map-cultural-places";
 import { useMapEvents } from "@/hooks/use-map-events";
 import { useNeighborhoodsPortalContext } from "@/hooks/use-neighborhoods-portal-context";
@@ -110,7 +111,7 @@ function NeighborhoodsProbe() {
 }
 function EventDetailProbe() {
   auth = useAuth();
-  const state = useEventDetailContext("evt-1");
+  const state = useEventDetailContext("evt-1", useEventReads());
   return <pre data-testid="state">{JSON.stringify({ error: state.error, value: state.event ? [state.event.title] : [] })}</pre>;
 }
 function MapEventsProbe() {

@@ -747,8 +747,10 @@ export class AuthClient {
       return response;
     }
 
+    let refreshed = false;
     try {
       await this.refreshAccessToken();
+      refreshed = true;
       // Unique rejeu HTTP : même point d'envoi contrôlé, jeton RELU après le refresh.
       response = await this.sendWhenAllowed(guard, generation, send);
     } catch (error) {
@@ -760,6 +762,10 @@ export class AuthClient {
       // Session remplacée pendant l'attente : surtout pas de `clearSession` de la nouvelle (C3).
       if (isSessionSupersededError(error) || this.sessionGeneration !== generation) {
         throw sessionSupersededError();
+      }
+      // Requête annulée par l'appelant, refresh réussi : la session est intacte.
+      if (refreshed && init.signal?.aborted) {
+        throw error;
       }
       // Seul un refus explicite du serveur confirme l'absence de session ; une erreur réseau (ou
       // toute autre cause) n'est qu'une perte LOCALE : le fournisseur ne doit pas conclure « visiteur ».
@@ -832,8 +838,10 @@ export class AuthClient {
       return response;
     }
 
+    let refreshed = false;
     try {
       const newToken = await this.refreshAccessToken();
+      refreshed = true;
       response = await this.rawFetch(input, {
         ...init,
         headers: this.mergeHeaders(init.headers, this.buildHeaders({
@@ -842,7 +850,11 @@ export class AuthClient {
         })),
         credentials: this.useCookies() ? "include" : "same-origin",
       });
-    } catch {
+    } catch (error) {
+      // Requête annulée par l'appelant, refresh réussi : la session est intacte.
+      if (refreshed && init.signal?.aborted) {
+        throw error;
+      }
       await this.clearSession();
       throw sessionExpiredError();
     }

@@ -148,7 +148,7 @@ describe("optional-auth routes: distinct explicit public variants for a confirme
     // Les deux variantes passent par leur constructeur de segment, partagé avec la méthode authentifiée.
     expect(readFileSync(join(here, "events-api.ts"), "utf8")).toContain("getPublicJson<LocalEventListResponse>(eventsListSegment(params))");
     expect(readFileSync(join(here, "tribes-api.ts"), "utf8")).toContain("getPublicJson<TribeListResponse>(tribesListSegment(params))");
-    expect(readFileSync(join(here, "events-api.ts"), "utf8")).toContain("getPublicJson<LocalEvent>(eventDetailSegment(eventId))");
+    expect(readFileSync(join(here, "events-api.ts"), "utf8")).toContain("getPublicJson<LocalEvent>(eventDetailSegment(eventId), { signal })");
     expect(readFileSync(join(here, "map-events-api.ts"), "utf8")).toContain("getPublicJson<MapEventListResponse>(mapEventsSegment(params))");
     expect(readFileSync(join(here, "cultural-places-api.ts"), "utf8")).toContain("getPublicJson<MapCulturalPlaceListResponse>(mapCulturalPlacesSegment(params))");
     // Exactement cinq variantes publiques de routes optionnelles, pas une de plus.

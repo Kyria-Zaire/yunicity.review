@@ -17,6 +17,7 @@ import {
 } from "@yunicity/utils";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
+import type { EventReads } from "@/hooks/use-event-reads";
 import { useYunicityApi } from "@/hooks/use-yunicity-api";
 import { useLatestLoad, useSessionAudience } from "@/lib/auth/session-policy";
 
@@ -42,9 +43,9 @@ export type EventDetailContextState = {
 /**
  * AUTH-REFRESH-ACCOUNT-SWITCH-01 — politique de session commune (`session-policy.ts`) pour
  * `GET /events/{id}`, `/events` et `/tribes` (routes optionnelles) ; extras personnels réservés à
- * une session confirmée ; réponse périmée ignorée.
+ * une session confirmée ; réponse périmée ignorée, et sa requête rompue (`reads`).
  */
-export function useEventDetailContext(eventId: string): EventDetailContextState {
+export function useEventDetailContext(eventId: string, reads: EventReads): EventDetailContextState {
   const api = useYunicityApi();
   const { audience, user } = useSessionAudience();
   const beginLoad = useLatestLoad();
@@ -62,6 +63,8 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
 
   const load = useCallback(async () => {
     const isCurrent = beginLoad();
+    // Autre fiche ou autre session : aucune lecture antérieure ne doit continuer, même s'il faut attendre.
+    reads.stop();
     setLoading(true);
     setError(false);
     setIsCancelled(false);
@@ -76,11 +79,13 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
       return;
     }
     const visitor = audience === "public";
+    const read = reads.start();
 
     try {
       const detail = visitor
-        ? await api.events.getEventPublic(eventId)
-        : await api.events.getEvent(eventId);
+        ? await api.events.getEventPublic(eventId, read.signal)
+        : await api.events.getEvent(eventId, read.signal);
+      reads.stop(read);
       if (!isCurrent()) {
         return;
       }
@@ -178,11 +183,12 @@ export function useEventDetailContext(eventId: string): EventDetailContextState 
         setError(true);
       }
     } finally {
+      reads.stop(read);
       if (isCurrent()) {
         setLoading(false);
       }
     }
-  }, [api, audience, beginLoad, eventId, user]);
+  }, [api, audience, beginLoad, eventId, reads, user]);
 
   useEffect(() => {
     void load();

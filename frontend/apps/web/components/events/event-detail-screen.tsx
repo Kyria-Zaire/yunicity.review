@@ -10,6 +10,7 @@ import { EventMobileDetailView } from "@/components/events/mobile";
 import { useEventDetailContext } from "@/hooks/use-event-detail-context";
 import { useEventDetailTiming } from "@/hooks/use-event-detail-timing";
 import { useEventInterest, type EventInterest } from "@/hooks/use-event-interest";
+import { useEventReads } from "@/hooks/use-event-reads";
 import { useAuth } from "@/lib/auth/auth-provider";
 import { eventInterestFailureReason } from "@/lib/events/event-interest-labels";
 import { useEventInterestStore } from "@/lib/events/event-interest-provider";
@@ -37,7 +38,8 @@ function endedRemovalStatus({ status, interested, wanted }: EventInterest, asked
 
 export function EventDetailScreen({ eventId }: { eventId: string }) {
   const { user } = useAuth();
-  const context = useEventDetailContext(eventId);
+  const reads = useEventReads();
+  const context = useEventDetailContext(eventId, reads);
   const store = useEventInterestStore();
   // Retrait demandé ici, rattaché à l'événement et à la session (aucune fuite d'une fiche ou d'un compte à l'autre).
   const [removalAsked, setRemovalAsked] = useState<{ eventId: string; store: unknown } | null>(null);
@@ -61,7 +63,7 @@ export function EventDetailScreen({ eventId }: { eventId: string }) {
     },
   );
   const endRefusal = interest.failure?.code === "EVENT_ENDED" ? interest.failure : null;
-  const timing = useEventDetailTiming(loaded, endRefusal);
+  const timing = useEventDetailTiming(loaded, endRefusal, reads);
   const { interested, interestCount } = interest;
   const event = useMemo(
     () => loaded && { ...loaded, interested_by_me: interested, interest_count: interestCount },

@@ -11,6 +11,7 @@ import {
 } from "@yunicity/utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
+import type { EventReads } from "@/hooks/use-event-reads";
 import { useYunicityApi } from "@/hooks/use-yunicity-api";
 import type { EventInterestRefusal } from "@/lib/events/event-interest-store";
 import {
@@ -33,7 +34,7 @@ const MAX_TIMER_DELAY_MS = 24 * 60 * 60 * 1000;
  * La marge initiale évite d'interroger le serveur juste avant qu'il n'atteigne la fin.
  */
 const END_CHECK_DELAYS_MS = [2_000, 5_000, 15_000, 60_000];
-/** Sans réponse au-delà, la relecture compte comme un échec. */
+/** Sans réponse au-delà, la relecture est annulée et compte comme un échec. */
 const END_CHECK_TIMEOUT_MS = 10_000;
 
 type State = {
@@ -45,7 +46,7 @@ type State = {
   nowMs: number;
   /** Relectures déjà faites pour cette fin. */
   checks: number;
-  /** Retour au premier plan : une relecture de plus est permise. */
+  /** Retour au premier plan depuis le départ de la dernière relecture : une de plus est permise. */
   resumed: boolean;
 };
 
@@ -59,7 +60,7 @@ function initialState(event: LocalEvent | null, refusal: EventInterestRefusal | 
 /** `detail` : réponse de la relecture ; `null` si elle a échoué. */
 function afterCheck(state: State, detail: LocalEvent | null): State {
   const server = readEventServerTiming(detail);
-  if (!server) return { ...state, checks: state.checks + 1, resumed: false };
+  if (!server) return { ...state, checks: state.checks + 1 };
   // Seule une nouvelle fin, encore à venir, rouvre le droit aux relectures.
   const postponed = server.endMs !== state.server?.endMs && server.endMs > server.serverMs;
   return {
@@ -68,7 +69,6 @@ function afterCheck(state: State, detail: LocalEvent | null): State {
     ended: server.status === "ended",
     nowMs: nowOf(server),
     checks: postponed ? 0 : state.checks + 1,
-    resumed: false,
   };
 }
 
@@ -83,15 +83,17 @@ function afterCheck(state: State, detail: LocalEvent | null): State {
  * Le serveur fait autorité sur la fin (EVENTS-PAST-SERVER-01) : à l'échéance qu'il a annoncée, la
  * fiche le relit et ne passe à « terminé » que s'il le dit, ou s'il refuse un ajout pour cette raison
  * (`endRefusal`). La plus récente de ces réponses l'emporte. Les relectures sont comptées
- * (`END_CHECK_DELAYS_MS`) ; ensuite, une seule par retour au premier plan.
+ * (`END_CHECK_DELAYS_MS`) ; ensuite, une seule par retour au premier plan. Une relecture n'est jamais
+ * simultanée à une autre lecture de la fiche (`reads`) ; un retour survenu pendant elle est honoré après.
  */
 export function useEventDetailTiming(
   event: LocalEvent | null,
   endRefusal: EventInterestRefusal | null,
+  reads: EventReads,
 ): EventDetailTiming {
   const { events } = useYunicityApi();
   /** Relecture en cours ; toute réponse à une autre est ignorée. */
-  const pending = useRef<symbol | null>(null);
+  const pending = useRef<AbortController | null>(null);
   const [state, setState] = useState(() => initialState(event, endRefusal));
   if (state.event !== event) {
     // Nouvelle lecture, de cette fiche ou d'une autre : elle prime sur tout refus antérieur.
@@ -139,31 +141,32 @@ export function useEventDetailTiming(
     };
   }, [startsAt]);
 
-  // Une autre lecture, le démontage ou un nouveau refus rend caduque la relecture en cours.
-  useEffect(
-    () => () => {
-      pending.current = null;
-    },
-    [event],
-  );
+  // Une autre lecture, le démontage ou un nouveau refus rend caduque la relecture en cours : elle est annulée.
+  const cancelCheck = useCallback(() => {
+    if (pending.current) reads.stop(pending.current);
+    pending.current = null;
+  }, [reads]);
+  useEffect(() => cancelCheck, [cancelCheck, event]);
   useEffect(() => {
-    if (endRefusal) pending.current = null;
-  }, [endRefusal]);
+    if (endRefusal) cancelCheck();
+  }, [cancelCheck, endRefusal]);
 
   const checkEnd = useCallback(() => {
-    if (!event || pending.current) return;
-    const check = Symbol("end-check");
+    if (!event || reads.busy) return;
+    const check = reads.start();
     pending.current = check;
+    setState((current) => (current.resumed ? { ...current, resumed: false } : current));
     const conclude = (detail: LocalEvent | null) => {
       window.clearTimeout(expiry);
       if (pending.current !== check) return;
       pending.current = null;
+      reads.stop(check);
       setState((current) => (current.event === event ? afterCheck(current, detail) : current));
     };
     const expiry = window.setTimeout(() => conclude(null), END_CHECK_TIMEOUT_MS);
     // Lecture publique : le statut ne dépend pas du compte, la session n'est pas sollicitée.
-    events.getEventPublic(event.id).then(conclude, () => conclude(null));
-  }, [event, events]);
+    events.getEventPublic(event.id, check.signal).then(conclude, () => conclude(null));
+  }, [event, events, reads]);
 
   const checkDelay = resumed ? END_CHECK_DELAYS_MS[0] : END_CHECK_DELAYS_MS[checks];
   useEffect(() => {
