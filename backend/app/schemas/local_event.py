@@ -11,6 +11,7 @@ from app.core.local_event_constants import (
     LOCAL_EVENT_LIST_PAGE_SIZE_DEFAULT,
     MVP_LOCAL_EVENT_TYPES,
 )
+from app.core.local_event_timing import LocalEventTimeStatus
 from app.schemas.neighborhood import FeedNeighborhoodSummary
 
 
@@ -40,6 +41,11 @@ class LocalEventResponse(BaseModel):
     district: str | None
     starts_at: datetime
     ends_at: datetime | None
+    # Decided by the server at ``server_time``; takes precedence over the clock of the client.
+    # ``effective_ends_at`` is always set, unlike ``ends_at``. See ``LocalEventTiming``.
+    time_status: LocalEventTimeStatus
+    effective_ends_at: datetime
+    server_time: datetime
     timezone: str
     location_name: str
     address: str | None

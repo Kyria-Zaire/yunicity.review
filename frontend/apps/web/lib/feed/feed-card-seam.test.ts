@@ -41,15 +41,17 @@ describe("couture FeedCard / FeedCardWithDependencies", () => {
   it("2 — le conteneur transmet les dépendances à la vue", () => {
     const conteneur = corpsDeLExport(CARTE, "FeedCard");
     expect(conteneur).toMatch(/<FeedCardWithDependencies[\s\S]*dependencies=\{dependencies\}/);
-    // Les quatre méthodes du contrat sont toutes câblées sur l'API réelle.
+    // Les trois méthodes du contrat sont toutes câblées sur l'API réelle.
     for (const methode of [
       "api.listFeedComments",
       "api.createFeedComment",
       "api.deleteFeedComment",
-      "api.toggleEventInterest",
     ]) {
       expect(conteneur, `méthode non câblée : ${methode}`).toContain(methode);
     }
+    // L'intérêt événement passe par le registre de la session (PRD-EVENT-INTEREST-01).
+    expect(conteneur).toMatch(/const eventInterest = useEventInterestStore\(\)/);
+    expect(conteneur).toMatch(/^\s+eventInterest,$/m);
     expect(conteneur).toMatch(/currentUserId:\s*user\?\.id\s*\?\?\s*null/);
   });
 
@@ -57,6 +59,7 @@ describe("couture FeedCard / FeedCardWithDependencies", () => {
     const vue = corpsDeLExport(CARTE, "FeedCardWithDependencies");
     expect(vue).not.toMatch(/useAuth\s*\(/);
     expect(vue).not.toMatch(/useYunicityApi\s*\(/);
+    expect(vue).not.toMatch(/useEventInterestStore\s*\(/);
     // Elle ne doit pas non plus atteindre l'API autrement que par le contrat.
     expect(vue).not.toMatch(/\bapi\./);
   });
@@ -75,7 +78,7 @@ describe("couture FeedCard / FeedCardWithDependencies", () => {
       "listComments",
       "createComment",
       "deleteComment",
-      "toggleEventInterest",
+      "eventInterest",
       "currentUserId",
     ]) {
       expect(CARTE, `membre absent du contrat : ${membre}`).toContain(membre);
