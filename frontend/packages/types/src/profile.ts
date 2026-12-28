@@ -18,6 +18,8 @@ export interface ProfileMe {
   has_active_passport: boolean;
   created_at: string;
   updated_at: string;
+  username_changed_at?: string | null;
+  username_next_change_at?: string | null;
 }
 
 export interface ProfilePublic {
@@ -28,6 +30,11 @@ export interface ProfilePublic {
   banner_url: string | null;
   city: string | null;
   interests: string[];
+}
+
+/** CITIZEN-FOLLOW-01 — relation du citoyen connecté envers un profil ; jamais un compteur. */
+export interface ProfileFollowState {
+  following: boolean;
 }
 
 export interface ProfileUpdateRequest {
@@ -44,6 +51,12 @@ export interface ProfileUpdateRequest {
 export interface ProfileCompleteRequest {
   city?: string | null;
   interests?: string[];
+}
+
+export interface UsernameAvailability {
+  username: string;
+  available: boolean;
+  unchanged: boolean;
 }
 
 /** Alias produit — profil connecté. */

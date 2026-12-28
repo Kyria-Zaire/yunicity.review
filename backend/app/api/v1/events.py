@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.v1.event_interest import refuse_retired_toggle
 from app.core.dependencies import get_current_user_optional, require_authenticated_user
 from app.core.local_event_constants import (
     LOCAL_EVENT_LIST_PAGE_SIZE_DEFAULT,
@@ -21,6 +22,7 @@ from app.schemas.local_event import (
     LocalEventResponse,
     LocalEventTypeListResponse,
 )
+from app.services.event_interest_service import EventInterestService
 from app.services.local_event_service import LocalEventService
 
 router = APIRouter(prefix="/events", tags=["events"])
@@ -71,10 +73,14 @@ async def get_local_event(
     return await LocalEventService(session).get_public(event_id, current_user)
 
 
-@router.post("/{event_id}/interest", response_model=EventInterestToggleResponse)
+@router.post(
+    "/{event_id}/interest",
+    response_model=EventInterestToggleResponse,
+    dependencies=[Depends(refuse_retired_toggle)],
+)
 async def toggle_event_interest(
     event_id: uuid.UUID,
     current_user: Annotated[User, Depends(require_authenticated_user)],
     session: Annotated[AsyncSession, Depends(get_db)],
 ) -> EventInterestToggleResponse:
-    return await LocalEventService(session).toggle_interest(current_user, event_id)
+    return await EventInterestService(session).toggle(current_user, event_id)

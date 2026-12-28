@@ -14,10 +14,15 @@ test.describe("Événements", () => {
     const future = items.find((e) => /futur/i.test(e.title)) ?? items[0];
     if (!future) throw new Error("seeded future event must exist");
 
-    const interest = await api.post(`${API_URL}/api/v1/events/${future.id}/interest`, {
-      headers: bearer(sharedUser),
-    });
-    expect([200, 201]).toContain(interest.status());
+    const interestUrl = `${API_URL}/api/v1/events/${future.id}/interest`;
+    const current = await api.get(interestUrl, { headers: bearer(sharedUser) });
+    expect(current.status(), await current.text()).toBe(200);
+    const { revision, generation } = (await current.json()) as { revision: number; generation: string };
+    const interest = await api.put(
+      `${interestUrl}?expected_revision=${revision}&expected_generation=${generation}`,
+      { headers: bearer(sharedUser) },
+    );
+    expect(interest.status(), await interest.text()).toBe(200);
 
     const saved = await api.get(`${API_URL}/api/v1/events/me/saved`, { headers: bearer(sharedUser) });
     expect(saved.status()).toBe(200);
