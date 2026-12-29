@@ -1,8 +1,10 @@
 "use client";
 
 import { CulturalImage } from "@/components/culture/cultural-image";
+import { EventInterestNotice } from "@/components/events/event-interest-notice";
 import { PartnerEventBadge } from "@/components/events/partner-event-badge";
-import { useYunicityApi } from "@/hooks/use-yunicity-api";
+import { useEventInterest } from "@/hooks/use-event-interest";
+import { useEventInterestStore } from "@/lib/events/event-interest-provider";
 import type { CulturalPlaceListItem, LocalEvent } from "@yunicity/types";
 import {
   EVENT_INTEREST_CTA,
@@ -20,7 +22,6 @@ import {
 } from "@yunicity/utils";
 import { Bookmark, MapPin } from "lucide-react";
 import Link from "next/link";
-import { useState } from "react";
 
 type EventsMomentCardProps = {
   event: LocalEvent;
@@ -33,9 +34,12 @@ export function EventsMomentCard({
   culturalPlaces,
   onInterestChange,
 }: EventsMomentCardProps) {
-  const api = useYunicityApi();
-  const [interested, setInterested] = useState(event.interested_by_me);
-  const [toggling, setToggling] = useState(false);
+  const interest = useEventInterest(
+    useEventInterestStore(),
+    { eventId: event.id, interested: event.interested_by_me, interestCount: event.interest_count, origin: event },
+    (interested) => onInterestChange?.(event.id, interested),
+  );
+  const { interested } = interest;
 
   const imageUrl = resolveEventHeroImage(event, culturalPlaces);
   const time = formatEventClockTime(event.starts_at);
@@ -43,17 +47,6 @@ export function EventsMomentCard({
   const vibe = eventAgendaVibeLine(event);
   const district = eventAgendaDistrictLine(event);
   const mapHref = buildMapEventUrl(event.id);
-
-  async function handleInterest() {
-    setToggling(true);
-    try {
-      const result = await api.events.toggleInterest(event.id);
-      setInterested(result.interested);
-      onInterestChange?.(event.id, result.interested);
-    } finally {
-      setToggling(false);
-    }
-  }
 
   const timeLine = [time, duration].filter(Boolean).join(" · ");
 
@@ -115,8 +108,8 @@ export function EventsMomentCard({
             </Link>
             <button
               type="button"
-              disabled={toggling}
-              onClick={() => void handleInterest()}
+              disabled={interest.busy}
+              onClick={() => interest.choose(!interested)}
               className="inline-flex items-center gap-1 rounded-lg border border-neutral-200 px-3 py-2 text-sm font-medium text-neutral-600 transition hover:border-yunicity-primary/30 disabled:opacity-60"
               aria-label={interested ? EVENT_INTEREST_SAVED : EVENT_INTEREST_CTA}
             >
@@ -127,6 +120,7 @@ export function EventsMomentCard({
               <span className="sr-only">{interested ? EVENT_INTEREST_SAVED : EVENT_INTEREST_CTA}</span>
             </button>
           </div>
+          <EventInterestNotice interest={interest} />
         </div>
       </div>
     </article>

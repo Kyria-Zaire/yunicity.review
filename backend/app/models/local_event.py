@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     Boolean,
+    Computed,
     DateTime,
     ForeignKey,
     Index,
@@ -27,6 +28,7 @@ from app.core.local_event_constants import (
     LocalEventVisibility,
 )
 from app.db.base import Base
+from app.db.event_discovery_fts import DISCOVERY_VECTOR_SQL
 from app.models._mixins import TimestampMixin
 
 if TYPE_CHECKING:
@@ -41,6 +43,9 @@ class LocalEvent(TimestampMixin, Base):
         Index("ix_local_events_city_starts_at", "city", "starts_at"),
         Index("ix_local_events_organization_id", "organization_id"),
         Index("ix_local_events_moderation_starts", "moderation_status", "starts_at"),
+        Index(
+            "ix_local_events_discovery_vector", "discovery_vector", postgresql_using="gin"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
@@ -99,6 +104,13 @@ class LocalEvent(TimestampMixin, Base):
         TSVECTOR,
         nullable=False,
         server_default=text("''::tsvector"),
+    )
+    # Computed by PostgreSQL and only filtered on: never loaded with the event.
+    discovery_vector: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(DISCOVERY_VECTOR_SQL, persisted=True),
+        nullable=False,
+        deferred=True,
     )
 
     organization: Mapped[Organization | None] = relationship("Organization")

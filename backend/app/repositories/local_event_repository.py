@@ -7,13 +7,26 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.core.local_event_constants import LocalEventModerationStatus
 from app.models.local_event import EventInterest, LocalEvent
 from app.services.local_event_admin_queries import normalize_admin_event_title_query
+
+
+def _public_event_still_relevant(now: datetime) -> ColumnElement[bool]:
+    """Future start OR still ongoing (ends_at > now).
+
+    Sortir « Ce soir » needs events that already started but have not finished;
+    filtering on ``starts_at >= now`` alone emptied the tonight rail after 18:00.
+    """
+    return or_(
+        LocalEvent.starts_at >= now,
+        and_(LocalEvent.ends_at.is_not(None), LocalEvent.ends_at > now),
+    )
 
 
 @dataclass(frozen=True)
@@ -53,45 +66,6 @@ class LocalEventRepository:
             setattr(event, key, value)
         await self._session.flush()
 
-    async def list_public_for_city(
-        self,
-        *,
-        city: str | None,
-        limit: int,
-        offset: int = 0,
-        now: datetime | None = None,
-        organization_slug: str | None = None,
-    ) -> list[LocalEvent]:
-        from app.models.organization import Organization  # local import évite circulaire
-
-        stmt = (
-            select(LocalEvent)
-            .options(
-                selectinload(LocalEvent.organization).selectinload(Organization.partner_profile),
-                selectinload(LocalEvent.neighborhood),
-            )
-            .where(
-                LocalEvent.moderation_status == LocalEventModerationStatus.APPROVED.value,
-                LocalEvent.is_cancelled.is_(False),
-                LocalEvent.visibility == "public",
-            )
-            .order_by(LocalEvent.starts_at.asc())
-            .limit(limit)
-            .offset(offset)
-        )
-        if city:
-            stmt = stmt.where(func.lower(LocalEvent.city) == city.strip().lower())
-        if now is not None:
-            stmt = stmt.where(LocalEvent.starts_at >= now)
-        if organization_slug is not None:
-            stmt = (
-                stmt
-                .join(Organization, Organization.id == LocalEvent.organization_id)
-                .where(Organization.slug == organization_slug.strip().lower())
-            )
-        result = await self._session.execute(stmt)
-        return list(result.scalars().all())
-
     async def list_public_in_bbox(
         self,
         *,
@@ -110,7 +84,7 @@ class LocalEventRepository:
                 LocalEvent.moderation_status == LocalEventModerationStatus.APPROVED.value,
                 LocalEvent.is_cancelled.is_(False),
                 LocalEvent.visibility == "public",
-                LocalEvent.starts_at >= now,
+                _public_event_still_relevant(now),
                 LocalEvent.latitude.is_not(None),
                 LocalEvent.longitude.is_not(None),
                 LocalEvent.latitude >= lat_min,
@@ -246,15 +220,6 @@ class LocalEventRepository:
             .where(EventInterest.event_id == event_id)
         )
         return int(result.scalar_one())
-
-    async def add_interest(self, interest: EventInterest) -> EventInterest:
-        self._session.add(interest)
-        await self._session.flush()
-        return interest
-
-    async def delete_interest(self, interest: EventInterest) -> None:
-        await self._session.delete(interest)
-        await self._session.flush()
 
     async def list_saved_for_user(self, user_id: uuid.UUID, *, limit: int) -> list[LocalEvent]:
         from app.models.organization import Organization  # local import évite circulaire

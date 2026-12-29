@@ -34,12 +34,12 @@ export class CreatorPublicApi extends ApiClientBase {
       limit: params.limit ?? CREATOR_HUB_LIST_LIMIT_DEFAULT,
       offset: params.offset ?? 0,
     });
-    return this.getJson<CreatorPublicListResponse>(`/creator-content${query}`);
+    return this.getPublicJson<CreatorPublicListResponse>(`/creator-content${query}`);
   }
 
   getCreatorContentDetail(contentId: string): Promise<CreatorPublicDetailResponse> {
     const id = contentId.trim();
-    return this.getJson<CreatorPublicDetailResponse>(`/creator-content/${encodeURIComponent(id)}`);
+    return this.getPublicJson<CreatorPublicDetailResponse>(`/creator-content/${encodeURIComponent(id)}`);
   }
 
   listCreators(
@@ -56,7 +56,7 @@ export class CreatorPublicApi extends ApiClientBase {
     if (params.offset !== undefined) {
       search.set("offset", String(params.offset));
     }
-    return this.getJson<CreatorPublicDirectoryListResponse>(
+    return this.getPublicJson<CreatorPublicDirectoryListResponse>(
       `/public/creators?${search.toString()}`,
     );
   }
@@ -75,7 +75,7 @@ export class CreatorPublicApi extends ApiClientBase {
     }
     const query = search.toString();
     const suffix = query ? `?${query}` : "";
-    return this.getJson<CreatorPublicProfile>(
+    return this.getPublicJson<CreatorPublicProfile>(
       `/public/creators/${encodeURIComponent(id)}${suffix}`,
     );
   }
