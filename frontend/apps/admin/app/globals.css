@@ -25,3 +25,11 @@
     @apply bg-background text-foreground antialiased;
   }
 }
+
+/* AUTH-REFRESH-ACCOUNT-SWITCH-01 (D-B6, P-1 admin) — TOUT le contenu est masqué avant la mise
+ * en bfcache et à l'état sûr ; seule la couche `data-session-guard-overlay` (portail direct sous
+ * <body>) reste visible. Levé seulement après vérification « même compte ». */
+html[data-session-masked] body > :not([data-session-guard-overlay]),
+html[data-session-masked] body > :not([data-session-guard-overlay]) * {
+  visibility: hidden !important;
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,10 +19,11 @@ from app.core.local_event_constants import (
     MVP_LOCAL_EVENT_TYPES,
     LocalEventModerationStatus,
 )
+from app.core.local_event_timing import describe_timing
 from app.core.local_event_workflow import assert_event_transition_allowed
 from app.core.organization_constants import VerificationStatus
 from app.core.partner_constants import PUBLIC_PARTNER_STATUSES, PartnerStatus
-from app.models.local_event import EventInterest, LocalEvent
+from app.models.local_event import LocalEvent
 from app.models.organization import Organization
 from app.models.user import User
 from app.repositories.admin_local_event_repository import AdminLocalEventRepository
@@ -31,7 +33,6 @@ from app.repositories.partner_offer_repository import PartnerOfferRepository
 from app.repositories.partner_repository import PartnerRepository
 from app.schemas.admin_local_event import LocalEventAdminSummaryResponse
 from app.schemas.local_event import (
-    EventInterestToggleResponse,
     LocalEventCreateRequest,
     LocalEventListResponse,
     LocalEventManagementListResponse,
@@ -58,26 +59,9 @@ class LocalEventService:
         self._partners = PartnerRepository(session)
         self._membership = OrganizationMembershipService(session)
 
-    async def list_public(
-        self,
-        user: User | None,
-        *,
-        city: str | None,
-        page: int,
-        page_size: int,
-        organization_slug: str | None = None,
-    ) -> LocalEventListResponse:
-        page_size = min(max(page_size, 1), LOCAL_EVENT_LIST_PAGE_SIZE_MAX)
-        offset = (max(page, 1) - 1) * page_size
-        resolved_city = city or (user.city if user else None)
-        now = datetime.now(UTC)
-        rows = await self._events.list_public_for_city(
-            city=resolved_city,
-            limit=page_size,
-            offset=offset,
-            now=now,
-            organization_slug=organization_slug,
-        )
+    async def present_page(
+        self, rows: Sequence[LocalEvent], user: User | None, *, now: datetime
+    ) -> list[LocalEventResponse]:
         event_ids = [e.id for e in rows]
         interested_ids: set[uuid.UUID] = set()
         if user and rows:
@@ -85,23 +69,18 @@ class LocalEventService:
         # Une seule requete agregee pour toute la page : `_to_response` retombait
         # sinon sur son defaut `interest_count=0`, contredisant l'endpoint detail.
         interest_counts = await self._events.interest_counts_for_events(event_ids)
-        items = [
+        return [
             self._to_response(
                 e,
                 interested_by_me=e.id in interested_ids,
                 interest_count=interest_counts.get(e.id, 0),
+                now=now,
             )
             for e in rows
         ]
-        return LocalEventListResponse(
-            items=items,
-            total=len(items),
-            page=page,
-            page_size=page_size,
-        )
 
     async def get_public(self, event_id: uuid.UUID, user: User | None) -> LocalEventResponse:
-        event = await self._require_public_event(event_id)
+        event = await self.require_public_event(event_id)
         interested = False
         if user:
             row = await self._events.get_interest(user_id=user.id, event_id=event_id)
@@ -155,31 +134,6 @@ class LocalEventService:
             total=total,
             page=1,
             page_size=limit,
-        )
-
-    async def toggle_interest(self, user: User, event_id: uuid.UUID) -> EventInterestToggleResponse:
-        event = await self._require_public_event(event_id)
-        existing = await self._events.get_interest(user_id=user.id, event_id=event.id)
-        if existing is not None:
-            await self._events.delete_interest(existing)
-            await self._session.commit()
-            interest_count = await self._events.count_interests_for_event(event.id)
-            return EventInterestToggleResponse(
-                event_id=event.id,
-                interested=False,
-                interest_count=interest_count,
-            )
-        await self._events.add_interest(EventInterest(user_id=user.id, event_id=event.id))
-        await self._session.commit()
-        logger.info(
-            "event_interest_added",
-            extra={"user_id": str(user.id), "event_id": str(event.id)},
-        )
-        interest_count = await self._events.count_interests_for_event(event.id)
-        return EventInterestToggleResponse(
-            event_id=event.id,
-            interested=True,
-            interest_count=interest_count,
         )
 
     async def create_for_organization(
@@ -535,7 +489,7 @@ class LocalEventService:
             )
         return event
 
-    async def _require_public_event(self, event_id: uuid.UUID) -> LocalEvent:
+    async def require_public_event(self, event_id: uuid.UUID) -> LocalEvent:
         event = await self._require_event(event_id)
         if event.moderation_status != LocalEventModerationStatus.APPROVED.value:
             raise AppError(
@@ -593,6 +547,7 @@ class LocalEventService:
         *,
         interest_count: int,
         interested_by_me: bool = False,
+        now: datetime | None = None,
     ) -> LocalEventResponse:
         """Serialise un evenement.
 
@@ -627,6 +582,7 @@ class LocalEventService:
                 partner_status=p_status,
                 created_at=org.created_at,
             )
+        timing = describe_timing(event.starts_at, event.ends_at, now or datetime.now(UTC))
         return LocalEventResponse(
             id=event.id,
             organization_id=event.organization_id,
@@ -637,6 +593,9 @@ class LocalEventService:
             district=event.district,
             starts_at=event.starts_at,
             ends_at=event.ends_at,
+            time_status=timing.time_status,
+            effective_ends_at=timing.effective_ends_at,
+            server_time=timing.server_time,
             timezone=event.timezone,
             location_name=event.location_name,
             address=event.address,
