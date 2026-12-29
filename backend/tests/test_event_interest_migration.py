@@ -141,11 +141,13 @@ async def _version_and_barrier() -> tuple[str, bool, bool]:
 
 def test_a_normal_upgrade_installs_the_barrier_after_the_revisions(migration_env: None) -> None:
     """Deployments run ``alembic upgrade head``: delivering this revision installs it."""
-    assert ScriptDirectory.from_config(alembic_config()).get_heads() == [BARRIER]
+    script = ScriptDirectory.from_config(alembic_config())
+    head = script.get_current_head()
+    assert BARRIER in {item.revision for item in script.iterate_revisions(head, REVISIONS)}
     command.upgrade(alembic_config(), REVISIONS)
     interest_id = _run(_seed_interest)
     assert _run(_version_and_barrier) == (REVISIONS, False, False)
 
     command.upgrade(alembic_config(), "head")
-    assert _run(_version_and_barrier) == (BARRIER, True, True)
+    assert _run(_version_and_barrier) == (head, True, True)
     assert _run(lambda: scalar("SELECT id FROM event_interests")) == interest_id

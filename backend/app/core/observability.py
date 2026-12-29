@@ -67,6 +67,7 @@ def init_sentry(settings: Settings) -> bool:
     from sentry_sdk.integrations.fastapi import FastApiIntegration
     from sentry_sdk.integrations.starlette import StarletteIntegration
 
+    from app.core.search_log_redaction import scrub_sentry_transaction
     from app.core.sentry_sql_scrubbing import scrub_sentry_breadcrumb, scrub_sentry_event
 
     sentry_sdk.init(
@@ -78,6 +79,7 @@ def init_sentry(settings: Settings) -> bool:
         # `args`) : leurs variables locales partiraient quel que soit hide_parameters.
         include_local_variables=False,
         before_send=scrub_sentry_event,
+        before_send_transaction=scrub_sentry_transaction,
         before_breadcrumb=scrub_sentry_breadcrumb,
         integrations=[StarletteIntegration(), FastApiIntegration()],
     )

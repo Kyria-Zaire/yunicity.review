@@ -66,45 +66,6 @@ class LocalEventRepository:
             setattr(event, key, value)
         await self._session.flush()
 
-    async def list_public_for_city(
-        self,
-        *,
-        city: str | None,
-        limit: int,
-        offset: int = 0,
-        now: datetime | None = None,
-        organization_slug: str | None = None,
-    ) -> list[LocalEvent]:
-        from app.models.organization import Organization  # local import évite circulaire
-
-        stmt = (
-            select(LocalEvent)
-            .options(
-                selectinload(LocalEvent.organization).selectinload(Organization.partner_profile),
-                selectinload(LocalEvent.neighborhood),
-            )
-            .where(
-                LocalEvent.moderation_status == LocalEventModerationStatus.APPROVED.value,
-                LocalEvent.is_cancelled.is_(False),
-                LocalEvent.visibility == "public",
-            )
-            .order_by(LocalEvent.starts_at.asc())
-            .limit(limit)
-            .offset(offset)
-        )
-        if city:
-            stmt = stmt.where(func.lower(LocalEvent.city) == city.strip().lower())
-        if now is not None:
-            stmt = stmt.where(_public_event_still_relevant(now))
-        if organization_slug is not None:
-            stmt = (
-                stmt
-                .join(Organization, Organization.id == LocalEvent.organization_id)
-                .where(Organization.slug == organization_slug.strip().lower())
-            )
-        result = await self._session.execute(stmt)
-        return list(result.scalars().all())
-
     async def list_public_in_bbox(
         self,
         *,

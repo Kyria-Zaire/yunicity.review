@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.core.search_log_redaction import scrub_sentry_request
 from app.core.sql_error_redaction import (
     MASKED_SQL,
     MASKED_TEXT,
@@ -56,7 +57,7 @@ def scrub_sentry_event(event: Event, hint: Hint) -> Event:
     message = event.get("message")
     if isinstance(message, str) and looks_like_sql_text(message):
         event["message"] = MASKED_TEXT
-    return event
+    return scrub_sentry_request(event)
 
 
 def scrub_sentry_breadcrumb(crumb: Breadcrumb, hint: BreadcrumbHint) -> Breadcrumb:

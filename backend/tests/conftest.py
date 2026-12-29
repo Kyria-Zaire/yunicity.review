@@ -4,6 +4,7 @@ pytest_plugins = [
     "tests.conftest_local_video",
     "tests.conftest_migration",
     "tests.conftest_event_interest",
+    "tests.conftest_event_discovery",
 ]
 
 import os  # noqa: E402

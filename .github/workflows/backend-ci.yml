@@ -76,4 +76,8 @@ jobs:
         run: mypy app tests
 
       - name: Pytest
+        env:
+          # No PostgreSQL here. Without it, the EV-01 proofs FAIL instead of being
+          # skipped; Docker CI runs them.
+          YUNICITY_UNIT_ONLY: "1"
         run: pytest
