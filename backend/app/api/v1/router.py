@@ -24,6 +24,7 @@ from app.api.v1 import (
     creators_public,
     cultural_places,
     discussions,
+    event_discovery,
     event_interest,
     events,
     feed,
@@ -82,6 +83,8 @@ api_router.include_router(admin_staff.router)
 api_router.include_router(admin_local_events.router)
 api_router.include_router(admin_neighborhood_contributions.router)
 api_router.include_router(admin_neighborhoods.router)
+# Before `events`: `/events/days` would otherwise be read as an event id.
+api_router.include_router(event_discovery.router)
 api_router.include_router(events.router)
 api_router.include_router(event_interest.router)
 api_router.include_router(neighborhood_contributions_me.router)

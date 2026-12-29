@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -58,26 +59,9 @@ class LocalEventService:
         self._partners = PartnerRepository(session)
         self._membership = OrganizationMembershipService(session)
 
-    async def list_public(
-        self,
-        user: User | None,
-        *,
-        city: str | None,
-        page: int,
-        page_size: int,
-        organization_slug: str | None = None,
-    ) -> LocalEventListResponse:
-        page_size = min(max(page_size, 1), LOCAL_EVENT_LIST_PAGE_SIZE_MAX)
-        offset = (max(page, 1) - 1) * page_size
-        resolved_city = city or (user.city if user else None)
-        now = datetime.now(UTC)
-        rows = await self._events.list_public_for_city(
-            city=resolved_city,
-            limit=page_size,
-            offset=offset,
-            now=now,
-            organization_slug=organization_slug,
-        )
+    async def present_page(
+        self, rows: Sequence[LocalEvent], user: User | None, *, now: datetime
+    ) -> list[LocalEventResponse]:
         event_ids = [e.id for e in rows]
         interested_ids: set[uuid.UUID] = set()
         if user and rows:
@@ -85,20 +69,15 @@ class LocalEventService:
         # Une seule requete agregee pour toute la page : `_to_response` retombait
         # sinon sur son defaut `interest_count=0`, contredisant l'endpoint detail.
         interest_counts = await self._events.interest_counts_for_events(event_ids)
-        items = [
+        return [
             self._to_response(
                 e,
                 interested_by_me=e.id in interested_ids,
                 interest_count=interest_counts.get(e.id, 0),
+                now=now,
             )
             for e in rows
         ]
-        return LocalEventListResponse(
-            items=items,
-            total=len(items),
-            page=page,
-            page_size=page_size,
-        )
 
     async def get_public(self, event_id: uuid.UUID, user: User | None) -> LocalEventResponse:
         event = await self.require_public_event(event_id)
@@ -568,6 +547,7 @@ class LocalEventService:
         *,
         interest_count: int,
         interested_by_me: bool = False,
+        now: datetime | None = None,
     ) -> LocalEventResponse:
         """Serialise un evenement.
 
@@ -602,7 +582,7 @@ class LocalEventService:
                 partner_status=p_status,
                 created_at=org.created_at,
             )
-        timing = describe_timing(event.starts_at, event.ends_at, datetime.now(UTC))
+        timing = describe_timing(event.starts_at, event.ends_at, now or datetime.now(UTC))
         return LocalEventResponse(
             id=event.id,
             organization_id=event.organization_id,
